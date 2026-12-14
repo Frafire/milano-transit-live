@@ -310,7 +310,6 @@ trains = []                         # list of list of trips
 DEPOT_AFTER, RETIRE = {}, {}        # trip -> goes to depot after it / goes back empty from the far end
 pool_home, pool_far, depot = [], [], []     # (arrival time, train)
 timeline = sorted([(tr['dep'], 1, tr) for tr in trips] + [(tr['arr'], 0, tr) for tr in trips], key=lambda e: (e[0], e[1]))
-last_far_dep = far_deps[-1]['dep']
 for t, kind, tr in timeline:
     if kind == 0:                                   # arrival
         k = tr['train']
@@ -405,19 +404,7 @@ def after_break(c, j):
     p = c[j - 1]['ti']; return DEPOT_AFTER.get(p) or RETIRE.get(p)
 print('empty runs back from', CFG['far'], 'during the day:', sum(1 for c in trains for tr in c[:-1] if RETIRE.get(tr['ti'])))
 
-# ---------------- allocate tails and platforms (no two trains on one track) ----------------
-def allocate(requests, options):
-    """requests: list of (start, end, key, allowed options). greedy interval assignment."""
-    busy = {o: [] for o in options}; got = {}; clashes = 0
-    for s0, s1, key, allowed in sorted(requests, key=lambda r: r[0]):
-        free = [o for o in allowed if all(e <= s0 or b >= s1 for b, e in busy[o])]
-        if free:
-            o = min(free, key=lambda o: max([e for b, e in busy[o]] + [0]))  # least recently used
-        else:
-            clashes += 1; o = min(allowed, key=lambda o: max([e for b, e in busy[o]] + [0]))
-        busy[o].append((s0, s1)); got[key] = o
-    return got, clashes
-
+# ---------------- tails and platforms (no two trains on one track) ----------------
 # Terminal model: arrive, passengers off, run into a tail, reverse, then move up to the
 # departure platform as soon as it is free and wait there with doors open.
 T_IN, T_OUT = 100, 90          # typical platform->tail and tail->platform running times
@@ -830,16 +817,7 @@ def service_leg(tl, start, via, end, trip, t_leave, plat_stop, end_stop, approac
     t_arr = trip['ev'][-1][0]
     return pid, ds[-1], d_end, t_arr
 
-DWELL_MIN, DWELL_MAX = OPS['platform_wait_min_s'], OPS['platform_wait_max_s']   # Giovanni: trains wait 30 s to 2 min at the departure platform
-def when_leave(t_in_tail, tr, d_pl):
-    """Leave the tail so the train sits at the platform as long as possible (up to 2 min)
-    without ever departing late; never less than 30 s if it can be helped."""
-    approach = (d_pl - TRAIN_HALF) / V_YARD
-    t_leave = max(t_in_tail + REVERSE, TE.get(tr['ti'], 0), tr['dep'] - approach - DWELL_MAX)
-    t_plat = t_leave + approach
-    if t_plat > tr['dep'] - DWELL_MIN:
-        t_plat = max(tr['dep'] - DWELL_MIN, t_leave + 25)   # drive in a little quicker
-    return t_leave, t_plat
+DWELL_MAX = OPS['platform_wait_max_s']   # Giovanni: trains wait up to 2 min at the departure platform
 
 DEPOT_ARRIVALS = []        # when trains reach the depot yard: two never come in together (one waits at the tail / on the way)
 def depot_gap(t, hold=90):
@@ -1027,7 +1005,7 @@ pending = None
 com_pending = None
 for k, chain in enumerate(trains):
     tl = TL(k)
-    sd_tail_i = k % 3; com_tail_i = k % 2; plat = 1 + (k % 2)
+    com_tail_i = k % 2
     # where the train is before its first trip
     loc = ('depot', STORE_BEFORE.get(chain[0]['ti'], storage[0]))
     first = chain[0]
@@ -1143,7 +1121,6 @@ if CFG.get('C1'): print('Comasina platform 1 arrivals (player order):', sum(len(
 
 if CFG['training']:
     # ---------------- driver training on the anello di prova ----------------
-    loop_states = None
     r1 = route_nodes(78, 78, via=[157, 144, 145, 162])
     cyc = route_nodes(157, 157, via=[144, 145, 162, 78])
     # Giovanni decides when an idle train goes round the test loop: routes from every depot track
@@ -1803,7 +1780,7 @@ if CFG.get('degraded'):
         if pair: break
     if pair:
         pN, pS = pair; names = full['N'][pN][0]
-        stopN = full['N'][pN][1]; stopS = full['S'][pS][1][::-1]          # both in San Donato -> Comasina order
+        stopN = full['N'][pN][1]          # San Donato -> Comasina order
         def nodes_of(pid):
             out_, d = [], 0.0
             for ei, dr in PATH_STATES[pid]:
@@ -1928,7 +1905,7 @@ if CFG.get('degraded'):
             if nm not in names: continue
             i = names.index(nm); Dp = pN if dr_ == 'N' else pS; nD = nN if dr_ == 'N' else nS
             dX = stopN[i] if dr_ == 'N' else stopS_f[len(names) - 1 - i]
-            goals = [g for g in dead if box[0] <= node_pos[g] and False] if False else [g for g in dead if box[0] <= ll(*node_pos[g])[0] <= box[1] and box[2] <= ll(*node_pos[g])[1] <= box[3]]
+            goals = [g for g in dead if box[0] <= ll(*node_pos[g])[0] <= box[1] and box[2] <= ll(*node_pos[g])[1] <= box[3]]
             best = None
             def ok_end(r):
                 tail_len = 0.0
@@ -2557,7 +2534,7 @@ if __name__ == '__main__':
     for c in trains:
         for j, tr in enumerate(c):
             if tr['out']: ev.append((tr['arr'], 1))
-            elif j > 0 or c[0]['train'] in NIGHT_COM_START or True: ev.append((tr['dep'], -1))
+            else: ev.append((tr['dep'], -1))
         if not c[0]['out']: ev.append((c[0]['dep'] - 600, 1))     # trains that start there
         if c[-1]['out'] and c[-1]['train'] not in NIGHT_COM_END: ev.append((c[-1]['arr'] + 400, -1))
     ev.sort(); n = 0; hist = collections.Counter(); peak = []

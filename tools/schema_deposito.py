@@ -44,7 +44,7 @@ P = {n: xy(*NODES[str(n)]) for n in nodes}
 x0 = min(p[0] for p in P.values()); y0 = min(p[1] for p in P.values())
 rot = {n: ((p[0] - x0) * c - (p[1] - y0) * s, (p[0] - x0) * s + (p[1] - y0) * c) for n, p in P.items()}
 ROW_M, SX, SY = 4.0, 0.9, 11.0                                 # 4 m a track; px per metre along, px per row
-ymin = min(v[1] for v in rot.values()); ymax = max(v[1] for v in rot.values())
+ymax = max(v[1] for v in rot.values())
 sch = {n: [round(v[0] * SX, 1), round((ymax - v[1]) / ROW_M) * SY] for n, v in rot.items()}   # (north up)
 xmin = min(v[0] for v in sch.values())
 for v in sch.values(): v[0] = round(v[0] - xmin + 40, 1); v[1] = v[1] + 40

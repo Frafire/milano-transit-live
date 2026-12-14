@@ -11,8 +11,8 @@ scambi con la loro posizione, 15 km/h se usa un deviatoio. Poi la tabella di chi
 Uso: cd build && python3 ../tools/itineraries.py [out.json] [itineraries_m3.json]"""
 import json, sys, math, collections
 
-M = json.load(open('m3.json')); N = M['net']; E = N['edges']; ND = N['nodes']; PE = M['path_edges']
-TRAIN = 105.0; ARM = 200.0; HALF = M['half']
+M = json.load(open('m3.json')); N = M['net']; E = N['edges']; PE = M['path_edges']
+TRAIN = 105.0; ARM = 200.0
 KX = 111320 * math.cos(math.radians(45.47)); KY = 110540
 
 
