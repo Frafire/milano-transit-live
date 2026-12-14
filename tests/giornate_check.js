@@ -7,10 +7,13 @@ const L = require('./lib.js');
 const { M, D } = L.load(), day = L.runDay(M, D), names = M.degraded.names, last = names.length - 1;
 const hm = t => Math.floor(t / 3600) + ':' + String(Math.floor(t / 60) % 60).padStart(2, '0');
 let bad = 0;
+// the exit signals of the San Donato tails (Itinerari: from "San Donato tronchetto"): after a reopening the trains there go
+// before those out of the depot (Precedenza 29, Giovanni 14 Dec 2026); one waited 48 minutes behind a depot train
+const SD_TAIL = new Set((M.net.itineraries || []).filter(it => /^San Donato tronchetto/i.test(it.frm || '')).map(it => it.start));
 const fail = (what, x) => { bad++; console.log('FAIL ' + what + (x != null ? ': ' + (typeof x === 'string' ? x : JSON.stringify(x)) : '')); };
 function play(T0, T1, each) {
   const ag = L.agents(M, D, t => L.posAt(day, t)); ag.start(T0, L.posAt(day, T0)); ag.step(T0);
-  const answered = {}, instr = {}, st = { ag, worst: 0, worstK: null, orders: 0, reopened: null, ricDouble: 0 };
+  const answered = {}, instr = {}, st = { ag, worst: 0, worstK: null, tail: 0, tailK: null, orders: 0, reopened: null, ricDouble: 0 };
   for (let t = T0; t < T1; t += 10) {
     ag.step(t); each(ag, t, st);
     // the DCT answers every call with its first option, a minute after it comes
@@ -25,7 +28,8 @@ function play(T0, T1, each) {
     if (ag.S.cl) st.reopened = null; else if (st.reopened == null) st.reopened = t;
     // a train waiting at a red with the line open (not in the first quarter of an hour after a reopening)
     const A = ag.agents().filter(a => a && !a.hidden);
-    if (!ag.S.cl && t - st.reopened > 900) for (const a of A) if (a.red && a.mode !== 'static' && a.red.since > st.reopened) { const w = t - a.red.since; if (w > st.worst) { st.worst = w; st.worstK = a.k; } }
+    if (!ag.S.cl && t - st.reopened > 900) for (const a of A) if (a.red && a.mode !== 'static' && a.red.since > st.reopened) { const w = t - a.red.since; if (w > st.worst) { st.worst = w; st.worstK = a.k; }
+      if (a.red.now && SD_TAIL.has(a.red.now.sig) && w > st.tail) { st.tail = w; st.tailK = a.k; } }
     // two trains for one ricovero
     const ric = {}; for (const a of A) { const r = a.inTail || (a.legs.find(l => l.kind === 'ricIn' || l.kind === 'ricPark') || {}).ric; if (r) ric[r] = (ric[r] || 0) + 1; }
     if (Object.values(ric).some(n => n > 1)) st.ricDouble++;
@@ -41,9 +45,10 @@ const out = ag => ag.agents().filter(a => a && !a.hidden && a.mode !== 'static' 
     if (!id && t >= T && !ag.FX.cannot('investimento', X)) id = ag.event({ kind: 'fault', what: 'new', fault: 'investimento', target: X });
     if (ag.S.cl && closed == null) closed = t; if (closed != null && !ag.S.cl && opened == null) opened = t; });
   const left = out(st.ag);
-  console.log((left.length || st.worst > 5400 || !opened ? 'FAIL' : 'ok  ') + ' investimento at ' + names[X] + ': closed ' + (closed ? hm(closed) : '-') + ' – ' + (opened ? hm(opened) : '-') +
-    ' | longest wait at a red after the reopening: ' + Math.round(st.worst / 60) + ' min (train ' + (st.worstK + 1) + ') | still out at the end of the day: ' + left.length + ' | without route: ' + (st.ag.S.rt.viol || 0));
-  if (left.length) fail('trains still on the line at 26:36', left.slice(0, 6)); if (st.worst > 5400) fail('a train waited more than 90 min at a red after the reopening'); if (!opened) fail('never reopened');
+  console.log((left.length || st.worst > 5400 || st.tail > 1200 || !opened ? 'FAIL' : 'ok  ') + ' investimento at ' + names[X] + ': closed ' + (closed ? hm(closed) : '-') + ' – ' + (opened ? hm(opened) : '-') +
+    ' | longest wait at a red after the reopening: ' + Math.round(st.worst / 60) + ' min (train ' + (st.worstK + 1) + '), in a San Donato tail ' + Math.round(st.tail / 60) + ' min' + (st.tail ? ' (train ' + (st.tailK + 1) + ')' : '') + ' | still out at the end of the day: ' + left.length + ' | without route: ' + (st.ag.S.rt.viol || 0));
+  if (left.length) fail('trains still on the line at 26:36', left.slice(0, 6)); if (st.worst > 5400) fail('a train waited more than 90 min at a red after the reopening');
+  if (st.tail > 1200) fail('a train waited more than 20 min in a San Donato tail after the reopening (Precedenza 29: the tails first)', st.tailK + 1); if (!opened) fail('never reopened');
   if (st.ag.S.rt.viol) fail('signals passed without a route', st.ag.S.rt.violAt);
 }
 // ---- 2. strike at 90%: the line closed when fewer than a quarter of the 24 tabelle run (9:30-14:30), reopened at 14:45

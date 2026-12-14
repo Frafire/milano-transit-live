@@ -3050,7 +3050,7 @@
    "Se... (chi chiede cosa)": "Un treno arriva dal deposito ed è fermo ad A06",
    "Allora... (decisione)": "Se è in orario e non in anticpo ha la precedenza rispetto ai treni sui tronchetti per entrare sul binario 1",
    "Perché": "Per non bloccare uscita dal deposito",
-   "Note": null
+   "Note": "Giovanni 14/12/2026: vale in servizio normale (\"ad inizio giornata per favorire i treni in uscita\"); dopo una riapertura vale la 29. Nel gioco dal 14/12/2026 (web/agents.js, depotFirst)."
   },
   {
    "N.": 9,
@@ -3231,6 +3231,15 @@
    "Allora... (decisione)": "capienza: Comasina 3 posizioni per tronchetto; Brenta tronchetto (225 m) 1 treno; Repubblica binario di rimessa (225 m, l'altra galleria verso la M2) 2 treni; raccordo M2 (344 m) 3 treni ma blocca gli invii M2; Centrale A33: 1 treno (la lunghezza OSM di 81 m è probabilmente sbagliata) o il trattorino",
    "Perché": "un treno è lungo 105 m; a Comasina ogni posizione è 110 m",
    "Note": "Brenta: 1 treno (Giovanni)"
+  },
+  {
+   "N.": 29,
+   "Situazione": "ripresa dopo una chiusura",
+   "Dove (gruppo o semafori)": "San Donato, A06, A07, A08",
+   "Se... (chi chiede cosa)": "dopo la riapertura (guasto o problema grave) un treno che esce dal deposito è fermo ad A06 e un treno in un tronchetto deve uscire verso la stessa banchina",
+   "Allora... (decisione)": "passa prima il treno del tronchetto; quello del deposito esce nel primo intervallo libero",
+   "Perché": "i tronchetti vanno liberati per i treni che arrivano; il deposito può aspettare",
+   "Note": "Giovanni 14/12/2026: \"nel caso di ripresa dopo un guasto o un problema grave è la A\". PROPOSTA di Claude, da confermare: nella ripresa il treno del deposito lascia il suo posto solo quando la prima corsa libera da San Donato è vicina (il tempo per arrivare in banchina più l'attesa massima in banchina, platform_wait_max_s); prima usciva subito e restava sul binario 3 anche 20 minuti."
   }
  ],
  "chiusure": [
