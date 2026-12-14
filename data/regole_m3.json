@@ -57,9 +57,9 @@
    "Giovanni 31/10/2026: stima, da verificare"
   ],
   "Marcia a vista (km/h, non secondi)": [
-   5,
-   5,
-   "Giovanni 31/10/2026: stima, da verificare"
+   15,
+   15,
+   "Giovanni 14/12/2026: 15 km/h (sulla carta 30, di fatto 15 senza escludere i dispositivi di sicurezza: il collega, 1/11/2026); come operations_m3.json marcia_a_vista_kmh. Era 5, stima del 31/10/2026"
   ],
   "Accostamento al treno da agganciare (km/h, non secondi)": [
    2,
