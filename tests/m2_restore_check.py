@@ -44,7 +44,9 @@ for e in EXP:
     if have != want: diff.append((e.get('id') or (e['lat'], e['lon']), sorted(set(have.items()) ^ set(want.items()), key=str) if all(not isinstance(v, (list, dict)) for v in list(have.values()) + list(want.values())) else 'fields differ'))
 check(not miss, 'export of 6 Nov: %d of %d signals in the file' % (len(EXP) - len(miss), len(EXP)))
 check(not diff, 'export of 6 Nov: every field identical (%d differ%s)' % (len(diff), ': ' + str(diff[:3]) if diff else ''))
-man = [s for s in R if s.get('manovra')]
+# only the signals of this export: later exports (13 Dec, Cadorna - Caiazzo) add semafori with their own manovra
+in_exp = lambda s: any((e.get('id') and s.get('id') == e['id']) or (not e.get('id') and same_place(s, e)) for e in EXP)
+man = [s for s in R if s.get('manovra') and in_exp(s)]
 check(len([e for e in EXP if e.get('manovra')]) == len(man) == 6, 'vela + manovra of the old editor: %d in the file, as in the export (6)' % len(man))
 byid = {s.get('id'): s for s in R}
 d42 = []
