@@ -120,7 +120,8 @@ for (const kind of PEOPLE) {
   }
   const rt = ag.rt(), f = ag.S.faults.list.find(x => x.id === id);
   const stuck = ag.agents().filter(x => { const m = moved.get(x.k); return !x.hidden && x.status !== 'parked' && x.mode !== 'static' && m && t - m.t > 1500 && !(ag.S.t < x.wait); }).length;
-  const want = { persona: zonesSeen.has('red') && zonesSeen.has('power') && !movingRed, tunnel: zonesSeen.has('red') && zonesSeen.has('vista') && vistaMax <= 15.5 && !movingRed,
+  const want = { persona: zonesSeen.has('red') && !zonesSeen.has('power') && !movingRed,        // (no power cut: overhead line, Giovanni 14 Dec 2026)
+                 tunnel: zonesSeen.has('red') && zonesSeen.has('vista') && vistaMax <= 15.5 && !movingRed,
                  investimento: zonesSeen.has('red') && closedSeen && !(ag.S.stn[X] && ag.S.stn[X].closed) && clSeen && !ag.S.cl, incendio: closedSeen && !(ag.S.stn[X] && ag.S.stn[X].closed), prefettura: closedSeen && !(ag.S.stn[X] && ag.S.stn[X].closed),
                  malore_stazione: zonesSeen.has('slow') && slowMax <= 15.5, oggetto: true }[kind];
   const bad = !id || ov || rt.viol || rt.swViol || !want || endT == null || stuck || ag.zones().some(z => z.kind !== 'vista');

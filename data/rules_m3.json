@@ -5482,12 +5482,12 @@
  },
  "entry_window_about": "Station protection signals that stand far before the platform (a crossover in between): look this far back for Giovanni's placed signal.",
  "capacity": {
-  "_about": "Quanti treni ci stanno in un tronchetto o in una galleria di servizio (Regole_interlocking_M3, precedenza 28). Per pezzo di binario (numero del pezzo nella rete del simulatore). Comasina: le 3 posizioni dei tronchetti sono già nel tracciato.",
+  "_about": "Quanti treni ci stanno in un tronchetto o in una galleria di servizio (Regole_interlocking_M3, precedenza 28). Per pezzo di binario (numero del pezzo nella rete del simulatore). Comasina: le 3 posizioni dei tronchetti sono già nel tracciato. 14/12/2026 (Giovanni, dal collega): Centrale tronchino A33 lungo 102,5 m, nessun treno completo (mezzi di manutenzione): 0; raccordo M2 e binario di rimessa uno stazionamento per binario.",
   "edges": {
    "239": 1,
-   "129": 2,
-   "183": 3,
-   "184": 1
+   "129": 1,
+   "183": 1,
+   "184": 0
   },
   "names": {
    "239": "Brenta tronchetto",
