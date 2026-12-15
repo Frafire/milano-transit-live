@@ -3048,9 +3048,9 @@
    "Situazione": "servizio normale",
    "Dove (gruppo o semafori)": "A06, A07, A08",
    "Se... (chi chiede cosa)": "Un treno arriva dal deposito ed è fermo ad A06",
-   "Allora... (decisione)": "Se è in orario e non in anticpo ha la precedenza rispetto ai treni sui tronchetti per entrare sul binario 1",
+   "Allora... (decisione)": "Se è in orario e non in anticpo ha la precedenza rispetto ai treni sui tronchetti per entrare sul binario 3",
    "Perché": "Per non bloccare uscita dal deposito",
-   "Note": "Giovanni 14/12/2026: vale in servizio normale (\"ad inizio giornata per favorire i treni in uscita\"); dopo una riapertura vale la 29. Nel gioco dal 14/12/2026 (web/agents.js, depotFirst)."
+   "Note": "Giovanni 14/12/2026: vale in servizio normale (\"ad inizio giornata per favorire i treni in uscita\"); dopo una riapertura vale la 29. Nel gioco dal 14/12/2026 (web/agents.js, depotFirst). 15/12/2026: binario 3 (era scritto binario 1), Giovanni."
   },
   {
    "N.": 9,
