@@ -3388,11 +3388,11 @@ window.MTL_CAPS = __CAPS__;
     const lamp = (i, j, lit) => { for (let b = 0; b < 3; b++) for (let a = 0; a < 3; a++) px(x0 + i + a, y0 + j + b, lit ? '#ffffff' : '#3a3a3a'); };
     lamp(1, 1, on === 'via'); lamp(1, 5, true); lamp(5, 5, on !== 'via'); }
   // the marmotta on its own (type marm: in the depots), on the ground
-  function kitMarm(on) { const [c, x, px] = kitCanvas(9, 10); kitMarmotta(px, 0, 0, on); return c; }
+  function kitMarm(on) { const [c, , px] = kitCanvas(9, 10); kitMarmotta(px, 0, 0, on); return c; }
   // a rallentamento (Giovanni's photos of 5 Nov 2026): a yellow square with a black border, a small white square on it with the
   // speed, two small white marks at the sides, on a plain pole
   function kitRall(kmh, mount) { const t = String(kmh == null ? '' : kmh).replace(/\D/g, '').slice(0, 3), PW = Math.max(7, t.length * 4 + 1), W = Math.max(15, PW + 6),
-      POLE = KPOLE[mount] != null ? KPOLE[mount] : 16, [c, x, px] = kitCanvas(W, W + POLE + (POLE ? 1 : 0));
+      POLE = KPOLE[mount] != null ? KPOLE[mount] : 16, [c, , px] = kitCanvas(W, W + POLE + (POLE ? 1 : 0));
     for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) px(i, j, j === 0 || j === W - 1 || i === 0 || i === W - 1 ? '#0c0c0c' : '#f2c200');
     const p0 = Math.floor((W - PW) / 2); for (let j = 2; j < 9; j++) for (let i = p0; i < p0 + PW; i++) px(i, j, '#ffffff');
     const x0 = Math.floor((W - (t.length * 4 - 1)) / 2);
@@ -3427,7 +3427,7 @@ window.MTL_CAPS = __CAPS__;
       if (MAN) kitMarmotta(px, 1, y + 1, o.marOn);                      // on the wall, under the signal
       return c;
     }
-    const n = o.vele === 1 ? 1 : 2, VH = 12, POLE = kitPoleLen(o, 16), H = n * VH + (P ? 8 : 0) + (o.dirind ? 10 : 0) + VM + MAN + POLE + (POLE ? 1 : 0), [c, x, px0] = kitCanvas(11 + 2 * DX, H),
+    const n = o.vele === 1 ? 1 : 2, VH = 12, POLE = kitPoleLen(o, 16), H = n * VH + (P ? 8 : 0) + (o.dirind ? 10 : 0) + VM + MAN + POLE + (POLE ? 1 : 0), [c, , px0] = kitCanvas(11 + 2 * DX, H),
       px = (i, j, col) => px0(i + DX, j, col);
     const top = lit.includes('V') ? 'V' : lit.includes('Y') && !lit.includes('R') ? 'Y' : 'R', below = lit.includes('R') && lit.includes('Y') ? 'Y' : null;
     let y = 0;
@@ -3444,7 +3444,7 @@ window.MTL_CAPS = __CAPS__;
   }
   // the low shunting signal of the M2 (Giovanni's photo, 5 Nov 2026): small, round, on a short post, red on top and yellow
   // below; red = stop, red + yellow = proceed with the shunting movement. Only round (no illegale form)
-  function kitShunt(go, mount) { const POST = mount === 'alto' ? 16 : mount === 'parete' ? 0 : 3, [c, x, px] = kitCanvas(9, 13 + POST + (POST ? 1 : 0));
+  function kitShunt(go, mount) { const POST = mount === 'alto' ? 16 : mount === 'parete' ? 0 : 3, [c, , px] = kitCanvas(9, 13 + POST + (POST ? 1 : 0));
     kitShuntHead(px, 0, 0, go);
     for (let j = 13; j < 13 + POST; j++) { px(3, j, '#4f5559'); px(4, j, '#6c7378'); px(5, j, '#4f5559'); }
     if (POST) for (let i = 2; i < 7; i++) px(i, 13 + POST, '#3c4144');
@@ -3454,7 +3454,7 @@ window.MTL_CAPS = __CAPS__;
   const KDIG = { 0: ['111', '101', '101', '101', '111'], 1: ['010', '110', '010', '010', '111'], 2: ['111', '001', '111', '100', '111'], 3: ['111', '001', '111', '001', '111'],
     4: ['101', '101', '111', '001', '001'], 5: ['111', '100', '111', '001', '111'], 6: ['111', '100', '111', '101', '111'], 7: ['111', '001', '010', '010', '010'],
     8: ['111', '101', '111', '101', '111'], 9: ['111', '101', '111', '001', '111'] };
-  function kitSpeedInd(kmh) { const t = String(kmh == null ? '' : kmh).replace(/\D/g, '').slice(0, 3), W = Math.max(11, t.length * 4 + 3), [c, x, px] = kitCanvas(W, 13);
+  function kitSpeedInd(kmh) { const t = String(kmh == null ? '' : kmh).replace(/\D/g, '').slice(0, 3), W = Math.max(11, t.length * 4 + 3), [c, , px] = kitCanvas(W, 13);
     for (let j = 0; j < 9; j++) for (let i = 0; i < W; i++) { const e = j === 0 || j === 8 || i === 0 || i === W - 1; px(i, j, e ? '#5a6064' : '#050505'); }
     const x0 = Math.floor((W - (t.length * 4 - 1)) / 2);
     [...t].forEach((d, n) => KDIG[d].forEach((row, r) => [...row].forEach((ch, i) => { if (ch === '1') px(x0 + n * 4 + i, 2 + r, '#ffffff'); })));
@@ -6385,7 +6385,7 @@ window.MTL_CAPS = __CAPS__;
   const fxSaid = new Set();
   function fxFeed(F) {
     if (!F || !F.ag || !F.ag.FX) return;
-    const G = F.engine.G, no = k => { if (k == null || !F.trains[k]) return ''; const r = realTrain(F, F.trains[k], state.t); return r && r.n ? r.n : k + 1; };
+    const no = k => { if (k == null || !F.trains[k]) return ''; const r = realTrain(F, F.trains[k], state.t); return r && r.n ? r.n : k + 1; };
     for (const m of F.ag.FX.feed()) {
       const key = m.t + ':' + m.id + ':' + m.text; if (fxSaid.has(key)) continue; fxSaid.add(key);
       const txt = m.text.replace(/\{T\}/g, no(m.k)).replace(/\{R\}/g, no(m.r));
@@ -6744,7 +6744,7 @@ window.MTL_CAPS = __CAPS__;
         if (a && !a.hidden && pcF(F, 'power')) h += `<span class="lbl">Treno senza tensione${EVAC.has(k) ? ': evacuazione ordinata alle ' + fmt(EVAC.get(k)) : WAITOK.has(k) ? ': attende la fine dell’operazione (dalle ' + fmt(WAITOK.get(k)) + ')' : ''}</span>` + (EVAC.has(k) ? '' : `<button data-ev="1">Evacua il treno</button>${WAITOK.has(k) ? '' : '<button data-ev="0">Attendi la fine dell’operazione</button>'}<span class="prop">Attendi: ordine segnaposto, senza frase (va nel foglio Radio)</span>`); }
       if (ex.dataset.h === h) return; ex.dataset.h = h; ex.innerHTML = h; ex.hidden = !h;
       ex.querySelectorAll('[data-fxid]').forEach(b => b.onclick = () => { fxAnswer(F, +b.dataset.fxid, b.dataset.fxa); drawRadio(); });
-      ex.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => { const k = +cur.slice(2), no = tno(F, k);
+      ex.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => { const k = +cur.slice(2);
         if (b.dataset.ev === '1') { EVAC.set(k, F.ag.S.t); say('DCT', tx('energia.evacuate'), 'pc'); }
         else WAITOK.set(k, F.ag.S.t);          // (no phrase yet for "wait": a row to add to the foglio Radio)
         drawRadio(); });

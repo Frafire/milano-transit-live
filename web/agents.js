@@ -83,6 +83,7 @@
     // text on its platform screens
     const S = { agents: [], t: 0, log: [], lastDep: {}, cl: null, parts: [], reopened: null, stn: {}, faults: null, zones: [] };
     // failures (web/faults.js, foglio Guasti): emergency brake of each kind of train
+    const VYARD = (ops.depot_speed_kmh || 15) / 3.6;
     const FX = FXmod ? FXmod.create({ S, G, DT, loadAt, weekday: o.weekday, radio: o.radio, tempi: o.tempi, parallele: o.parallele, badoni: o.badoni, half, vyard: (ops.depot_speed_kmh || 15) / 3.6, catalog: o.faults || [], unitOf: o.unitOf, hasSocimi: !!o.hasSocimi, emBrake: a => ((PERF[o.kindOf ? o.kindOf(a.k, S.t) : 'meneghino'] || {}).brake_emergency || 1.5),
       line: {
         // the signals and switches of the main tracks (where the line failures happen), the route behind a signal
@@ -246,9 +247,28 @@
       }
     }
     // how far the centre of agent a may go on its path, and what stops it
+    // when the plan has the train past point d of its move (the first time it is beyond it), or null
+    function planTimeAt(k, leg, d) {
+      const s = leg && leg.plan && leg.si != null ? planOf(k)[leg.si] : null;
+      if (!s || s[0] !== leg.pid) return null;
+      const ts = s[3], ds = s[4];
+      for (let i = 1; i < ds.length; i++) if (ds[i] > d + 0.5) return ds[i] === ds[i - 1] ? ts[i - 1] : ts[i - 1] + (ts[i] - ts[i - 1]) * Math.max(0, (d - ds[i - 1]) / (ds[i] - ds[i - 1]));
+      return null;
+    }
+    // a train out of the depot against one out of a tail at San Donato (web/routes.js, st.depotFirst): in the ripresa
+    // after a closure the tails go first (Precedenza 29, Giovanni 14 Dec 2026: "nel caso di ripresa dopo un guasto o un
+    // problema grave"); else the depot train in time, not early, goes first (Precedenza 8: "ad inizio giornata per favorire
+    // i treni in uscita"); a depot train early, or not on its plan, has no precedence either way
+    function depotFirst(a, leg) {
+      if (a.status !== 'from_depot') return null;
+      if (S.reopened != null && S.agents.some(x => x.reopenOut && x.mode === 'shuttle' && (x.status === 'empty' || x.status === 'from_depot') && !x.hidden)) return false;
+      const tp = planTimeAt(a.k, leg, a.d);
+      return tp != null && S.t >= tp ? true : null;
+    }
     function authority(a, leg) {
       let lim = Infinity, why = null;
       const nose = a.d + half;
+      { const df = depotFirst(a, leg); S.rt.depotFirst = S.rt.depotFirst || {}; if (df == null) delete S.rt.depotFirst[a.k]; else S.rt.depotFirst[a.k] = df; }
       // other trains on the same track pieces in front (also those coming the other way)
       const pe = pathEdges[a.pid];
       if (pe) for (const [ei, dir, x0, x1] of pe.e) {
@@ -781,7 +801,7 @@
     }
     // closing: every M3 train becomes an agent of the closure. pos: positions now (posNow)
     function close(cl) {
-      SLOW = null; S.cl = cl; S.reopened = null; S.lastDep = {}; usedRuns.clear();
+      SLOW = null; S.cl = cl; S.reopened = null; S.lastDep = {}; usedRuns.clear(); S.agents.forEach(a => { a.reopenOut = false; });
       // one track only at an end: another way of turning there, or a navetta on the other track, the service turning
       // at the station on the other side of it
       const ends = cl.ends || {}; S.turnOv = {}; S.nav = []; S.navInfo = {}; S.navWant = {};
@@ -794,6 +814,7 @@
       S.clEff = { a: ea, b: eb }; CLOSED0 = closedPieces(cl); CLOSED = ea !== cl.a || eb !== cl.b ? closedPieces(S.clEff) : CLOSED0;
       // the closure's own movements (and the moves against the usual direction its turns make, as at Maciachini)
       S.rt.allow = ['chiusura servizio limitato', 'chiusura tratta', 'chiusura con navetta', 'binario unico'];
+      S.rt.closing = true;      // (the precedence of a train waiting long during a closure: web/routes.js; over at the reopening)
       // the signals into the closed stretch go back to red: a route over it that no train has entered yet is cancelled
       for (const [k, rs] of Object.entries(S.rt.routes)) {
         const a = S.agents[+k], nose = a ? a.d + half : -Infinity;
@@ -1014,6 +1035,10 @@
     // ---------- reopening: back to the timetable ----------
     function reopen(t) {
       S.reopened = t; S.cl = null; S.parts = [[0, last]];
+      // (the precedence of the closure, a train waiting long goes first even at a lower priority: over now. It stayed on for
+      // the rest of the day: a train out of a tail at San Donato gave way to one out of the depot for 48 minutes, investimento
+      // at Porto di Mare, 14 Dec 2026. The closure's own movements stay allowed: trains still finishing a turn of the closure)
+      S.rt.closing = false;
       for (const [X, x] of Object.entries(S.stn || {})) if (x.dest) { const y = S.stn[X] = Object.assign({}, x); delete y.dest; if (!Object.keys(y).length) delete S.stn[X]; } S.turnOv = {}; S.nav = []; S.navWant = {}; S.agents.forEach(a => { a.navOut = false; });
       SLOW = CLOSED ? { set: new Set(CLOSED), until: t + 1200, kmh: 40 } : null;
       NAVHOLD = CLOSED && CLOSED0 && CLOSED !== CLOSED0 && S.agents.some(x => x.mode === 'navetta' || x.navBack) ? new Set([...CLOSED].filter(e => !CLOSED0.has(e))) : null;
@@ -1027,7 +1052,7 @@
       for (let more = true; more;) { more = false;
         for (const x of held) if (!goes.has(x) && [...goes].some(y => { const d = mapTo(x.a.pid, x.a.d, y.sg[0]); return d != null && d > y.sg[4][0] + 1; })) { goes.add(x); more = true; } }
       held.forEach((x, i) => { const a = x.a; a.depotHold = null; if (!goes.has(x)) { resumeDay(a, t); return; }
-        a.mode = 'shuttle'; a.status = 'empty'; a.part = [0, last]; a.wait = t + 60 + 240 * [...goes].filter(y => held.indexOf(y) < i).length; a.at = null; a.kept = false; a.legs = [legOfSeg(x.sg, null), { kind: 'assign' }]; a.outNow = true; });
+        a.mode = 'shuttle'; a.status = 'empty'; a.part = [0, last]; a.wait = t + 60 + 240 * [...goes].filter(y => held.indexOf(y) < i).length; a.at = null; a.kept = false; a.legs = [legOfSeg(x.sg, null), { kind: 'assign' }]; a.outNow = true; a.reopenOut = true; });
       for (const a of S.agents) {
         if (a.outNow) { a.outNow = false; continue; }
         if (a.depotHold != null) a.depotHold = null;
@@ -1213,6 +1238,14 @@
       if (a.mode === 'plan' && o.holdAt && o.holdAt(a.k, a.si, a)) { a.v = 0; a.why = 'anello'; return; }
       let leg = a.legs[0];
       while (leg && leg.kind) { a.legs.shift(); if (!marker(a, leg)) return; leg = a.legs[0]; }
+      // out of the depot in the ripresa after a closure: it leaves its place only when a free run from San Donato is near
+      // enough to take (the run to the platform at depot speed, then at most the longest wait at the departure platform,
+      // operations: platform_wait_max_s). It went out at once and stood on binario 3 for 22 minutes waiting for its run,
+      // and the trains in the tails waited behind it (investimento at Porto di Mare, 14 Dec 2026)
+      if (a.reopenOut && S.reopened != null && leg && leg.status === 'from_depot' && a.v === 0 && (a.pid !== leg.pid || Math.abs(a.d - leg.start) < 1)) {
+        const C = freeRuns(0, 'N', S.t - 120, S.t + 7200), need = (leg.end - leg.start) / VYARD + (ops.platform_wait_max_s || 120);
+        if (C.length && C[0].tx - S.t > need) { a.why = 'orario'; return; }
+      }
       if (!leg) {
         if (a.mode === 'plan') { nextPlanLeg(a); return; }
         if (a.mode === 'shuttle' && a.at != null) { a.legs.push(...nextShuttleLegs(a)); return; }
@@ -1263,8 +1296,9 @@
         // the departure signal is set while the doors are still open (the route is ready when the train leaves)
         // (but not before 30 s from its departure time: the route is always for the train that leaves first. Giovanni,
         // Precedenze 4 and 27: at San Donato a train that arrived first and leaves later took the exit over the crossover
-        // and held up the one leaving before it, Milano Cortina 9 Feb 2026 at 17:59)
-        const early = st && st.dep && leg.plan && leg.start != null && Math.abs(st.d - leg.start) < 1 && S.t < st.dep - 30;
+        // and held up the one leaving before it, Milano Cortina 9 Feb 2026 at 17:59; the runs taken after a reopening too, not
+        // only those of the plan: a train on binario 2 held SD-4 for 14 minutes before its departure, 14 Dec 2026)
+        const early = st && st.dep && (leg.plan || leg.timed) && leg.start != null && Math.abs(st.d - leg.start) < 1 && S.t < st.dep - 30;
         if (S.t < a.dwellUntil) { if (S.t >= a.dwellUntil - 10 && leg.stops.length > 1 && !early) authority(a, leg); a.why = fx ? 'guasto' : ex ? 'sosta' : null; return; }
         if (!st || leg.stops.length === 1 && st.d >= leg.end - 0.5) {      // last stop of the run: it ends here
           leg.stops.shift(); a.stopAt = null; a.legs.shift(); if (leg.arrive) { a.at = leg.arrive.at; a.arr = leg.arrive.dir; } return;

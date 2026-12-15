@@ -160,7 +160,6 @@ def route_nodes(a, b, via=(), first=None):
         if t == b: break
         # continuing from 'last': next route must start from successors of last
         if not starts: return None
-        path_tail = path
     return path
 
 def path_poly(states):

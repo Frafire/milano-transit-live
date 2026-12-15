@@ -1771,7 +1771,6 @@ body.player .console, body.pc-console-off .console { display: none !important; }
 // so the map draws live trains with the same code as planned ones.
 (function (root) {
   const DT = 0.5;            // simulation step, seconds
-  const SAMPLE = 4;          // record a position every 4 steps (2 s) while moving
 
   // cruise speed so that a leg of length L is covered in T seconds,
   // starting from a stop (ca = 1/(2a)) and/or ending in a stop (cb = 1/(2b))
@@ -2283,6 +2282,9 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     const NORMAL = new Set(o.normal || ['servizio normale', 'sempre', 'mattina', 'sera', 'ritardo', 'manovra deposito']);
     const WHEN = {}, PRIO = {}, WAYS = {}, P = { alta: 3, media: 2, bassa: 1 };
     for (const it of o.itineraries || []) { WHEN[it.id] = it.when; PRIO[it.id] = P[it.prio] || 0; WAYS[it.id] = it.ways; }
+    // out of the depot and out of a tail (Itinerari, column Da): Precedenze 8 and 29 (San Donato, #A06 and the tails)
+    const DEP_OUT = new Set((o.itineraries || []).filter(it => /uscita deposito/i.test(it.frm || '')).map(it => it.id));
+    const TAIL_OUT = new Set((o.itineraries || []).filter(it => /tronchetto/i.test(it.frm || '')).map(it => it.id));
 
     // routes[k] = [{ pid, d0, d1, n, pieces: [[edge, l0, l1, pEnd]], nodes: [[node, p]], id, way, ready }]
     // allow: situations in force now besides the normal service (a closure: its movements need no authorisation)
@@ -2388,7 +2390,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     // the switches of the line on a path between two points (not the depot ones): [[d, node]]
     const SW = {};
     function switchesOn(pid, a, b) {
-      if (!SW[pid]) { SW[pid] = []; const pe = PE[pid]; if (pe) for (const [ei, dir, x0, x1] of pe.e) { const nd = dir > 0 ? NE[ei].b : NE[ei].a; if (isSwitch(nd) && !depotSwitch(nd)) SW[pid].push([x1, nd]); } }
+      if (!SW[pid]) { SW[pid] = []; const pe = PE[pid]; if (pe) for (const [ei, dir, , x1] of pe.e) { const nd = dir > 0 ? NE[ei].b : NE[ei].a; if (isSwitch(nd) && !depotSwitch(nd)) SW[pid].push([x1, nd]); } }
       return SW[pid].filter(([x]) => x > a && x <= b);
     }
     // does train k hold a route over this switch? (check for the tests: no train goes over a switch without a route)
@@ -2404,6 +2406,14 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         if (who.size >= cap) return { full: ei, trains: who.size };
       }
       return null;
+    }
+    // the priority of movement id of train k against movement id2 of train k2: the same as in the table, but between a
+    // train out of the depot and one out of a tail the one the caller puts first (st.depotFirst) is a step higher
+    function pairPrio(st, k, id, k2, id2, p) {
+      const df = st.depotFirst || {}, base = Math.max(PRIO[id] || 0, PRIO[id2] || 0);
+      if (DEP_OUT.has(id) && TAIL_OUT.has(id2) && df[k] != null) return df[k] ? base + 1 : base - 1;
+      if (TAIL_OUT.has(id) && DEP_OUT.has(id2) && df[k2] != null) return df[k2] ? base - 1 : base + 1;
+      return p;
     }
     // the PC authorises a signal ('n:13') or a movement of the table ('id:SD-10') for the next train
     function authorize(st, key) { st.pc[key] = (st.pc[key] || 0) + 1; return true; }
@@ -2435,7 +2445,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       if (needPc && !(st.pc[needPc] > 0)) { if (!dry) st.lastNo = { pc: needPc }; else st.dryNo = { pc: needPc }; return false; }
       // precedence (Giovanni's priorities, Itinerari: alta / media / bassa): a train waiting for a movement of higher
       // priority that needs the same pieces or switches goes first; this one waits for it
-      const prio = it ? PRIO[it.id] || 0 : 0;
+      const prio0 = it ? PRIO[it.id] || 0 : 0;
       st.wants = st.wants || {};
       const nodeSet = new Set(nodes.map(x => x[0]));
       let why = null;
@@ -2444,16 +2454,19 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         // trains would wait for each other)
         // (a train that waits a long time for the same thing goes first too, at the same priority: no train waits for ever)
         // (during a closure, after 3 minutes also at a lower priority: the navetta, the turns of the limited service)
-        const mine = st.wants[k], ref = mine ? mine.since : (st.t || 0), cl = st.allow && st.allow.length;
-        const older = (w.prio === prio && w.since + 90 < ref) || (cl && w.prio < prio && w.since + 180 < ref);
+        const mine = st.wants[k], ref = mine ? mine.since : (st.t || 0), cl = st.closing != null ? st.closing : st.allow && st.allow.length;
         if (+k2 === k || (st.t || 0) - w.t > 150 || w.by === k) continue;
+        // a train out of the depot and one out of a tail (San Donato): the caller says who goes first (st.depotFirst[k]:
+        // true, the depot train in time, Precedenza 8; false, the ripresa after a closure, tails first, Precedenza 29)
+        const wp = pairPrio(st, +k2, w.id, k, it && it.id, w.prio), prio = pairPrio(st, k, it && it.id, +k2, w.id, prio0);
+        const older = (wp === prio && w.since + 90 < ref) || (cl && wp < prio && w.since + 180 < ref);
         // a train that has waited 3 minutes during a closure: no other train goes on its way any more, but the ones
         // already on it (they clear it); after 15 minutes, as before (nothing waits for ever for it)
         const waited = (st.t || 0) - w.since, starving = cl && waited > 180 && waited < 900;
-        if ((w.prio <= prio && !older) && !starving) continue;
+        if ((wp <= prio && !older) && !starving) continue;
         if (!(w.nodes.some(nd => nodeSet.has(nd)) || w.pieces.some(([e, m0, m1]) => pieces.some(([e2, l0, l1]) => e2 === e && overlap(l0, l1, m0, m1))))) continue;
         if (starving && !w.pieces.some(([e]) => (occ(e) || []).some(z => z[0] === k))) { why = { yield: +k2, id: w.id, starving: true }; break; }
-        if (w.prio <= prio && !older) continue;
+        if (wp <= prio && !older) continue;
         if (free(st, +k2, w.pieces, w.nodes.map(nd => [nd, 0]), occ)) continue;
         why = { yield: +k2, id: w.id }; break;
       }
@@ -2480,7 +2493,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         st.lastNo = why;
         // (not a movement into a closed stretch: it cannot be set until the reopening, the others do not wait for it)
         if (why.closed != null) delete st.wants[k];
-        else if (it && why.yield == null) { const w0 = st.wants[k]; st.wants[k] = { pieces: pieces.map(x => x.slice(0, 3)), nodes: nodes.map(x => x[0]), prio, t: st.t || 0, since: w0 && w0.id === it.id ? w0.since : st.t || 0, id: it.id, by: why.train != null ? why.train : why.route }; }
+        else if (it && why.yield == null) { const w0 = st.wants[k]; st.wants[k] = { pieces: pieces.map(x => x.slice(0, 3)), nodes: nodes.map(x => x[0]), prio: prio0, t: st.t || 0, since: w0 && w0.id === it.id ? w0.since : st.t || 0, id: it.id, by: why.train != null ? why.train : why.route }; }
         else if (why.yield != null) st.yields = (st.yields || 0) + 1;
         return false;
       }
@@ -2696,7 +2709,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
 // up to the next signal; web/routes.js). The DCT can also let a train standing at a signal by from its card.
 //
 // D3: people and emergencies (a station, or a stretch). persona (11: someone on the tracks; the DCT presses the red
-// button and cuts the power around the station; rarely the person is gone when the agent gets there), investimento
+// button around the station, the power stays on: overhead line; rarely the person is gone when the agent gets there), investimento
 // (12: a person hit by a train: the station and its tracks out of use for 3-5 hours), tunnel (13: someone in the
 // tunnel; after the police the first trains go through in marcia a vista), incendio (20: fire in a station, it closes;
 // smoke in the tunnel: red button and no power), malore_stazione (22: a person taken ill in a station: the trains slow
@@ -2831,10 +2844,11 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     }
     const half_ = () => (c.half || 52.5);
     // the track of a person or an object: 'N' (pari, towards Comasina) or 'S' (dispari); null: both
-    const SIDE = [['SAN DONATO', 'PORTO DI MARE'], ['LODI', 'PORTA ROMANA'], ['CENTRALE', 'COMASINA']];
-    const idxOf = w => G.names.findIndex(n => String(n).toUpperCase().startsWith(w));
-    const parallel = X => SIDE.some(([p, q]) => { const i = idxOf(p), j = idxOf(q); return i >= 0 && j >= 0 && X >= Math.min(i, j) && X <= Math.max(i, j); });
-    const oneTrack = X => parallel(X) && rnd() < 0.5 ? null : rnd() < 0.5 ? 'N' : 'S';
+    // (the stretches with the two tracks side by side and how often both are taken there: the Excel's sheet Tratte
+    // parallele, c.parallele; nothing of them is written here)
+    const normSt = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), idxOf = w => { const n = normSt(w); return n ? G.names.findIndex(x => normSt(x).startsWith(n)) : -1; };
+    const SIDE = (c.parallele || []).map(r => { const i = idxOf(r.da), j = idxOf(r.a); return i >= 0 && j >= 0 ? { a: Math.min(i, j), b: Math.max(i, j), p: (r.entrambi == null ? 50 : +r.entrambi) / 100 } : null; }).filter(Boolean);
+    const oneTrack = X => { const P = SIDE.find(z => X >= z.a && X <= z.b); return P && rnd() < P.p ? null : rnd() < 0.5 ? 'N' : 'S'; };
     const trackTxt = t => t === 'N' ? ' pari' : t === 'S' ? ' dispari' : ', entrambi i binari';
     // why a failure cannot start now on that target (null: it can)
     function cannot(kind, target) {
@@ -3036,8 +3050,12 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       }
       if (what === 'power') { unLine(f); end(f, tx('energia.ridata', { tratta: f.what }), 'pc'); return null; }
       if (what === 'red') {                    // pulsante rosso and no power: around the station, or the stretch of the tunnel
-        const [a, b] = f.kind === 'tunnel' ? [f.a, f.a + 1] : f.around, ex = f.track ? { track: f.track } : undefined; f.zones = (f.zones || []).concat([L.zone('red', a, b, ex), L.zone('power', a, b, ex)]);
-        say(f, 'pc', tx('emergenza.pulsante_rosso', { da: name(a), a: name(b) + (f.track ? ', binario' + trackTxt(f.track) : '') }));
+        // (a person on the tracks: the red button only, no power cut, the M3 has an overhead line, no risk of electrocution:
+        // the colleague, 1 Nov 2026; Giovanni 14 Dec 2026)
+        const [a, b] = f.kind === 'tunnel' ? [f.a, f.a + 1] : f.around, ex = f.track ? { track: f.track } : undefined, cut = f.kind !== 'persona';
+        f.zones = (f.zones || []).concat(cut ? [L.zone('red', a, b, ex), L.zone('power', a, b, ex)] : [L.zone('red', a, b, ex)]);
+        if (cut) say(f, 'pc', tx('emergenza.pulsante_rosso', { da: name(a), a: name(b) + (f.track ? ', binario' + trackTxt(f.track) : '') }));
+        else say(f, 'pc', tx('emergenza.dct.pulsante_rosso', { tratta: name(a) + ' – ' + name(b) + (f.track ? ', binario' + trackTxt(f.track) : '') }));
         if (f.kind === 'persona') { f.ph = 'recover'; f.gone = rnd() < 0.1; f.until = S.t + (f.gone ? between(180, 300) : between(600, 1800)); say(f, 'ag', tx('emergenza.persona.scendo')); }
         if (f.kind === 'tunnel') { f.ph = 'recover'; f.until = S.t + between(900, 3600); say(f, 'pc', tx('emergenza.tunnel.chiamo_polizia', { da: name(a), a: name(b) })); }
         if (f.kind === 'investimento') { f.ph = 'recover'; f.until = S.t + between(10800, 18000); L.station(f.st, true);
@@ -3097,7 +3115,9 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         else { f.ph = 'rescue'; f.until = S.t + between(1800, 3600); say(f, 'pc', tx('soccorso.badoni.nessun_treno')); }
       }
       else if (what === 'home' || what === 'homeEnd') {
-        f.maint = f.ph === 'udt' ? 3 : 2;
+        // (a driver on strike going back is no fault: the train is fine, into a place of the rimessa, out again at 15:00; with
+        // maint it went into the officina as broken and never came back for the guaranteed band, Giovanni 21 Nov 2026)
+        f.maint = f.kind === 'rientro' ? 0 : f.ph === 'udt' ? 3 : 2;
         if (!L.home) return { no: true };
         if (!L.home(f.k, what === 'homeEnd', f.turnX)) { if (what === 'homeEnd') { f.ph = 'homeWait'; say(f, 'pc', tx('guasto.rientro.fine_prossima_corsa')); say(f, 'dr', tx('guasto.ricevuto_passo')); return null; } return { no: true }; }
         f.ph = 'homing'; say(f, 'pc', what === 'homeEnd' ? tx('guasto.rientro.fine_corsa') : tx('guasto.rientro.prossima_stazione'));
@@ -3372,7 +3392,8 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     // text on its platform screens
     const S = { agents: [], t: 0, log: [], lastDep: {}, cl: null, parts: [], reopened: null, stn: {}, faults: null, zones: [] };
     // failures (web/faults.js, foglio Guasti): emergency brake of each kind of train
-    const FX = FXmod ? FXmod.create({ S, G, DT, loadAt, weekday: o.weekday, radio: o.radio, tempi: o.tempi, badoni: o.badoni, half, vyard: (ops.depot_speed_kmh || 15) / 3.6, catalog: o.faults || [], unitOf: o.unitOf, hasSocimi: !!o.hasSocimi, emBrake: a => ((PERF[o.kindOf ? o.kindOf(a.k, S.t) : 'meneghino'] || {}).brake_emergency || 1.5),
+    const VYARD = (ops.depot_speed_kmh || 15) / 3.6;
+    const FX = FXmod ? FXmod.create({ S, G, DT, loadAt, weekday: o.weekday, radio: o.radio, tempi: o.tempi, parallele: o.parallele, badoni: o.badoni, half, vyard: (ops.depot_speed_kmh || 15) / 3.6, catalog: o.faults || [], unitOf: o.unitOf, hasSocimi: !!o.hasSocimi, emBrake: a => ((PERF[o.kindOf ? o.kindOf(a.k, S.t) : 'meneghino'] || {}).brake_emergency || 1.5),
       line: {
         // the signals and switches of the main tracks (where the line failures happen), the route behind a signal
         sigs: () => [...new Set([G.N.pid, G.S.pid].flatMap(pid => (o.sigall && o.sigall[pid] || []).map(x => x[1])))].filter(n => !RT.isPcSignal(n)).sort((x, y) => x - y),
@@ -3535,9 +3556,28 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       }
     }
     // how far the centre of agent a may go on its path, and what stops it
+    // when the plan has the train past point d of its move (the first time it is beyond it), or null
+    function planTimeAt(k, leg, d) {
+      const s = leg && leg.plan && leg.si != null ? planOf(k)[leg.si] : null;
+      if (!s || s[0] !== leg.pid) return null;
+      const ts = s[3], ds = s[4];
+      for (let i = 1; i < ds.length; i++) if (ds[i] > d + 0.5) return ds[i] === ds[i - 1] ? ts[i - 1] : ts[i - 1] + (ts[i] - ts[i - 1]) * Math.max(0, (d - ds[i - 1]) / (ds[i] - ds[i - 1]));
+      return null;
+    }
+    // a train out of the depot against one out of a tail at San Donato (web/routes.js, st.depotFirst): in the ripresa
+    // after a closure the tails go first (Precedenza 29, Giovanni 14 Dec 2026: "nel caso di ripresa dopo un guasto o un
+    // problema grave"); else the depot train in time, not early, goes first (Precedenza 8: "ad inizio giornata per favorire
+    // i treni in uscita"); a depot train early, or not on its plan, has no precedence either way
+    function depotFirst(a, leg) {
+      if (a.status !== 'from_depot') return null;
+      if (S.reopened != null && S.agents.some(x => x.reopenOut && x.mode === 'shuttle' && (x.status === 'empty' || x.status === 'from_depot') && !x.hidden)) return false;
+      const tp = planTimeAt(a.k, leg, a.d);
+      return tp != null && S.t >= tp ? true : null;
+    }
     function authority(a, leg) {
       let lim = Infinity, why = null;
       const nose = a.d + half;
+      { const df = depotFirst(a, leg); S.rt.depotFirst = S.rt.depotFirst || {}; if (df == null) delete S.rt.depotFirst[a.k]; else S.rt.depotFirst[a.k] = df; }
       // other trains on the same track pieces in front (also those coming the other way)
       const pe = pathEdges[a.pid];
       if (pe) for (const [ei, dir, x0, x1] of pe.e) {
@@ -3773,7 +3813,9 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       if (turnX != null && a.stopAt === turnX && dir === 'N') { a.legs = [{ kind: 'unload' }, { kind: 'turnhome', X: turnX }]; a.stopAt = null; a.mode = 'home'; a.pcHold = false; return true; }
       if (endOfRun && leg.stops.length > 1) { a.legs = [leg, { kind: 'unload' }, { kind: 'home', dir }]; a.mode = 'home'; a.pcHold = false; return true; }     // the whole run first
       if (a.v === 0 && (a.at === 0 || a.at === last) && (a.stopAt != null || S.t < a.wait || !leg || a.status !== 'service')) {
-        a.legs = [{ kind: 'unload' }, a.at === 0 ? { kind: 'depot' } : { kind: 'tailpark' }]; a.stopAt = null;
+        // (at Comasina, no closure: the usual turn and empty to ROD; parked in a tail it took the place the service turns in,
+        // the strike's 18:00, Giovanni 21 Nov 2026)
+        a.legs = [{ kind: 'unload' }, a.at === 0 ? { kind: 'depot' } : S.cl ? { kind: 'tailpark' } : { kind: 'turnempty' }]; a.stopAt = null;
       } else if (leg && leg.stops && leg.stops.length && a.stopAt == null) {
         if (!endOfRun) { leg.stops = leg.stops.slice(0, 1); leg.end = leg.stops[0].d; }
         a.legs = [leg, { kind: 'unload' }, { kind: 'home', dir }];
@@ -3838,7 +3880,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     // tracks the page gives (o.depotPark: { q, pid, d }), when it gets to the depot; null: into the depot as before
     function parkOff(a) {
       const r = o.depotPark ? o.depotPark(a.k) : null; if (!r) return false;
-      a.hidden = false; a.mode = 'static'; a.status = 'parked'; a.pid = r.pid; a.d = r.d; a.v = 0; a.legs = []; a.stopAt = null; a.vlim = null;
+      a.hidden = false; a.mode = 'static'; a.status = 'parked'; a.pid = r.pid; a.d = r.d; a.v = 0; a.legs = []; a.stopAt = null; a.vlim = null; a.red = null; a.why = null;
       a.attached = null; a.illMove = false; a.pcf = null; delete S.rt.routes[a.k];
       if (r.plain) { a.depotQ = r.q; return true; }            // (a place of the rimessa: not broken)
       a.broken = true; a.officina = r.q; return true;
@@ -3903,12 +3945,22 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       }
       return legs;
     }
+    const strikeOn = () => !!(S.faults && S.faults.list && S.faults.list.some(f => f.kind === 'sciopero' && !f.done));
     const DEPOT_END = G ? Math.max(0, G.names.findIndex(n => /SAN DONATO/i.test(n))) : 0;
     let lastDep_ = null;
     function lastDeparture() {
       if (lastDep_ == null) { lastDep_ = 0; for (let m = 0; m < nTrains(); m++) for (const z of planOf(m)) if (z[1] === 'service') lastDep_ = Math.max(lastDep_, z[3][0]); }
       return lastDep_;
     }
+    // by its own tabella, now: 'out' (it has runs to do), the time it is due out of the depot again (it would be in the
+    // depot till then, for longer than `gap` seconds), or null (its service is over for today)
+    function planNow(k, t, gap) {
+      const plan = planOf(k), j = plan.findIndex(z => z[1] === 'service' && z[3][0] > t - 120);
+      if (j < 0) return null;
+      for (let i = j - 1; i >= 0 && plan[i][3][1] > t; i--) if (plan[i][1] === 'from_depot') return plan[i][3][0] > t + gap ? plan[i][3][0] : 'out';
+      return 'out';
+    }
+    const planLeft = (k, t) => { let x = -1e9; for (const z of planOf(k)) if (z[1] === 'service') x = Math.max(x, z[3][0]); return x - t; };
     // a run from station X the way o2 to the end T of the part; towards a B turn at T: over its crossover at the end
     function runTo(X, o2, T, pid, off, firstD) {
       const tn = !(T === 0 || T === last) && turnAt(T, o2), stops = [];
@@ -3952,13 +4004,19 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         out.push({ pid: outP.pid, status: 'turnback', stops: [], end: stopP(outP, o2, X), start: outP.tail[0], rev: true });
         const r = runTo(X, o2, T, outP.pid, 0, stopP(outP, o2, X));
         if (outP.pid !== (o2 === 'N' ? G.N.pid : G.S.pid)) { r.stops.forEach(z => { z.d = stopP(outP, o2, z.st); }); r.end = r.stops[r.stops.length - 1].d; }
-        if (S.reopened) withTimetable(r, X, o2, false, a);
-        // after reopening, once the timetable has no more runs for it (end of the service): empty to San Donato and
-        // into the depot, where it is switched off
-        if (S.reopened && !r.timed && S.t > lastDeparture() - 600) {
+        // after reopening every train out takes the free runs of the timetable; one whose own tabella is over by now, or
+        // has it in the depot for a while, goes home (and comes out again when its tabella does: a.backAt)
+        const strike = strikeOn(), pn = S.reopened && !strike ? planNow(a.k, S.t, X === DEPOT_END ? 1200 : 3000) : 'out', home = pn !== 'out';
+        if (S.reopened) a.backAt = home && pn != null ? pn : null;
+        if (S.reopened && !home) withTimetable(r, X, o2, false, a);
+        // once the timetable has no more runs for it (end of the service) too: empty to San Donato and into the depot,
+        // where it is switched off
+        // (in a strike too, where the trains take the runs as after a reopening: they ran all night, 27 Nov 2026)
+        if (!S.reopened && strike) withTimetable(r, X, o2, true);
+        if ((S.reopened && home) || ((S.reopened || strike) && !r.timed && S.t > lastDeparture() - 600)) {
           if (X === DEPOT_END) { out.length = 0; out.push({ kind: 'depot' }); return out; }
           r.status = 'empty'; r.stops = [r.stops[0], r.stops[r.stops.length - 1]];
-        } else if (!S.reopened) withTimetable(r, X, o2, true);
+        } else if (!S.reopened && !strike) withTimetable(r, X, o2, true);
         return pushRun(out, r);
       }
       const tn = turnAt(X, dir), main = o2 === 'N' ? G.N : G.S;
@@ -3977,24 +4035,15 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         const r = runTo(X, o2, T, tr.pid, tr.off, dP); withTimetable(r, X, o2, true);
         return pushRun(out, r);
       }
-      { const tr = tn_.t, off = tr.d_dep - stopOf(o2, X), r = runTo(X, o2, T, tr.pid, off, tr.d_dep);
-        r.rev = true; r.cTurn = true; withTimetable(r, X, o2, true); return pushRun(out, r); }
-      if (tn.kind === 'A') {   // on beyond the crossover, change cab, over it into the other platform
-        const tr = tn.t, stub = a.d + (tr.stub_d - stopOf(dir, X)), dP = stopOf(o2, X) + tr.off;
-        out.push({ pid: a.pid, status: 'turnback', stops: [], end: stub, start: a.d });
-        out.push({ pid: tr.pid, status: 'turnback', stops: [], end: dP, start: tr.d0, rev: true });
-        const r = runTo(X, o2, T, tr.pid, tr.off, dP); withTimetable(r, X, o2, true);
-        return pushRun(out, r);
-      }
       // C: passengers board here; change cab and leave backwards over the crossover behind the station
-      const tr = tn.t, off = tr.d_dep - stopOf(o2, X), r = runTo(X, o2, T, tr.pid, off, tr.d_dep);
+      const tr = tn_.t, off = tr.d_dep - stopOf(o2, X), r = runTo(X, o2, T, tr.pid, off, tr.d_dep);
       r.rev = true; r.cTurn = true; withTimetable(r, X, o2, true); return pushRun(out, r);
     }
     // a tail is free when nobody stands in its last 200 m and nobody else is on the way in
     function tailFree(a, mp) {
       const pe = pathEdges[mp.pid]; if (!pe) return true;
       for (const b of S.agents) if (b !== a && !b.hidden && b.legs[0] && b.legs[0].tailOf === mp.pid) return false;
-      for (const [ei, , x0, x1] of pe.e) { if (x1 < mp.tail[1] - 200) continue; const l = edgeMap.get(ei); if (l && l.some(z => z[0] !== a.k)) return false; }
+      for (const [ei, , , x1] of pe.e) { if (x1 < mp.tail[1] - 200) continue; const l = edgeMap.get(ei); if (l && l.some(z => z[0] !== a.k)) return false; }
       return true;
     }
     // the run takes the times of a timetable run from that station, that way (it never leaves more than a minute
@@ -4061,7 +4110,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     }
     // closing: every M3 train becomes an agent of the closure. pos: positions now (posNow)
     function close(cl) {
-      SLOW = null; S.cl = cl; S.reopened = null; S.lastDep = {}; usedRuns.clear();
+      SLOW = null; S.cl = cl; S.reopened = null; S.lastDep = {}; usedRuns.clear(); S.agents.forEach(a => { a.reopenOut = false; });
       // one track only at an end: another way of turning there, or a navetta on the other track, the service turning
       // at the station on the other side of it
       const ends = cl.ends || {}; S.turnOv = {}; S.nav = []; S.navInfo = {}; S.navWant = {};
@@ -4074,6 +4123,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       S.clEff = { a: ea, b: eb }; CLOSED0 = closedPieces(cl); CLOSED = ea !== cl.a || eb !== cl.b ? closedPieces(S.clEff) : CLOSED0;
       // the closure's own movements (and the moves against the usual direction its turns make, as at Maciachini)
       S.rt.allow = ['chiusura servizio limitato', 'chiusura tratta', 'chiusura con navetta', 'binario unico'];
+      S.rt.closing = true;      // (the precedence of a train waiting long during a closure: web/routes.js; over at the reopening)
       // the signals into the closed stretch go back to red: a route over it that no train has entered yet is cancelled
       for (const [k, rs] of Object.entries(S.rt.routes)) {
         const a = S.agents[+k], nose = a ? a.d + half : -Infinity;
@@ -4116,7 +4166,12 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         if (j >= plan.length) continue;                          // the end of its day: it goes on as planned
         const P = partOf(stopsOf(plan[j])[0].st);
         if (P) { a.mode = 'shuttle'; a.part = P; a.legs = legsFromPlan(a.k, p_si, P, waiting ? null : a.d); continue; }
-        // its next run starts on the closed side: what is moving finishes, then it waits there
+        // its next run starts on the closed side. Still in its place in the depot, not yet due out: it stays there, switched
+        // off, and comes out at the reopening for the first run it can take (it came out at its time all the same and stood
+        // on a platform of San Donato: three of them out during an investimento, the platforms full, and after the
+        // reopening San Donato and the depot waited for each other until the night; Giovanni 27 Nov 2026, a day played)
+        if (waiting && s[1] === 'from_depot') { a.mode = 'static'; a.status = 'parked'; a.v = 0; a.legs = []; a.depotHold = p_si; continue; }
+        // what is moving finishes, then it waits there
         a.legs = [legOfSeg(s, waiting ? null : a.d), { kind: s[1] === 'to_depot' || s[1] === 'from_depot' ? 'park' : 'held' }]; a.mode = 'held';
       }
       // the navetta: of the trains caught on its track in its stretch, the one nearest the closed stretch (so that the
@@ -4171,7 +4226,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       if (m.kind === 'home') {
         const main = m.dir === 'N' ? G.N : G.S, d = mapTo(a.pid, a.d, main.pid);
         if (d == null && a.at === 0) { a.legs.unshift({ kind: 'depot' }); return true; }
-        if (d == null && a.at === last) { a.legs.unshift({ kind: 'tailpark' }); return true; }
+        if (d == null && a.at === last) { a.legs.unshift({ kind: S.cl ? 'tailpark' : 'turnempty' }); return true; }
         if (d == null) { a.status = 'stopped'; a.stoppedSince = S.t; return false; }
         // northbound: to Comasina, the usual turn there (its tails stay free for the service), then empty to ROD
         if (m.dir === 'N') a.legs.unshift({ pid: main.pid, status: 'empty', stops: [], start: d, end: main.stops[main.stops.length - 1], rev: !!m.rev }, { kind: 'turnempty' });
@@ -4180,7 +4235,10 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       }
       if (m.kind === 'turnempty') {
         a.at = last; a.arr = 'N'; a.part = [0, last]; const L2 = nextShuttleLegs_(a), i = L2.findIndex(l => !l.kind && l.status === 'service');
-        if (i < 0) { a.legs.unshift({ kind: 'tailpark' }); return true; }
+        // (no tail free to turn in yet: it waits on the platform and tries again, as the trains in service do; parked in
+        // the tail instead it took the place the others turn in, and Comasina jammed: the strike's 18:00, 21 Nov 2026)
+        if (L2.length && L2.every(l => l.kind === 'retry')) { a.legs.unshift({ kind: 'turnempty', noTail: m.noTail }); a.wait = S.t + 20; a.why = 'tronchetto'; return false; }
+        if (i < 0) { a.legs.unshift({ kind: 'tailpark', noTurn: !!m.noTail }); return true; }
         const r = L2[i]; if (r.runKey) usedRuns.delete(r.runKey); const pe = pathEdges[r.pid].e;
         a.legs.unshift(...L2.slice(0, i), { pid: r.pid, status: 'empty', stops: [], start: r.start, end: pe[pe.length - 1][3] - half - 5, rev: r.rev, cTurn: r.cTurn }, { kind: 'depot' }); return true;
       }
@@ -4233,8 +4291,8 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         if (o.depotMoved) o.depotMoved(a.k, m.q);
         if (a.mode === 'plan') { a.wait = Math.max(m.wait || 0, S.t); a.legs = [planLeg(a.k, a.si)]; } else { a.legs = []; a.depotQ = m.q; }
         return false; }
-      if (m.kind === 'brentaIn') return brentaIn(a, m);
-      if (m.kind === 'brentaPark') { a.mode = 'static'; a.status = 'parked'; a.v = 0; a.inside = null; a.inTail = 'brenta'; a.brenta = null; delete S.rt.routes[a.k]; a.legs = []; S.log.push({ t: S.t, k: a.k, brenta: true }); return false; }
+      if (m.kind === 'ricIn') return ricIn(a, m);
+      if (m.kind === 'ricPark') { a.mode = 'static'; a.status = 'parked'; a.v = 0; a.inside = null; a.inTail = m.ric; delete S.rt.routes[a.k]; a.legs = []; S.log.push({ t: S.t, k: a.k, ric: m.ric }); return false; }
       if (m.kind === 'pcfwait') return pcfWait(a);
       if (m.kind === 'assign') { assign(a); return a.legs.length > 0; }
       if (m.kind === 'retry') { a.legs.unshift(...nextShuttleLegs(a)); const ok = a.legs[0] && a.legs[0].kind !== 'retry'; a.why = ok ? null : 'tronchetto'; return ok; }
@@ -4268,7 +4326,13 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       if (m.kind === 'tailpark') {
         // at Comasina: into a free tail and switched off there
         const cands = (G.pairs && G.pairs.length ? G.pairs : [{ N: G.N, S: G.S }]).filter(p => mapTo(a.pid, a.d, p.N.pid) != null);
-        const Pp = cands.find(p => tailFree(a, p.N)) || cands[0]; if (!Pp) { a.status = 'stopped'; return false; }
+        // (both tails taken: the usual turn and empty to ROD; it waited for ever on the arrival platform and the line jammed
+        // behind it, the strike's 18:00, Giovanni 21 Nov 2026)
+        const free = cands.find(p => tailFree(a, p.N));
+        if (!free && !m.noTurn && !S.cl) { a.legs.unshift({ kind: 'turnempty', noTail: true }); return true; }
+        // (in a closure with no tail free: it stays at the platform and waits for orders, not for ever at the signal of a
+        // tail with a train switched off in it)
+        const Pp = free || (S.cl ? null : cands[0]); if (!Pp) { a.status = 'stopped'; a.stoppedSince = S.t; delete S.rt.routes[a.k]; return false; }
         a.legs.unshift({ pid: Pp.N.pid, status: 'turnback', stops: [], end: Pp.N.tail[1], start: mapTo(a.pid, a.d, Pp.N.pid), tailOf: Pp.N.pid }, { kind: 'park' });
         return true;
       }
@@ -4280,13 +4344,32 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     // ---------- reopening: back to the timetable ----------
     function reopen(t) {
       S.reopened = t; S.cl = null; S.parts = [[0, last]];
+      // (the precedence of the closure, a train waiting long goes first even at a lower priority: over now. It stayed on for
+      // the rest of the day: a train out of a tail at San Donato gave way to one out of the depot for 48 minutes, investimento
+      // at Porto di Mare, 14 Dec 2026. The closure's own movements stay allowed: trains still finishing a turn of the closure)
+      S.rt.closing = false;
       for (const [X, x] of Object.entries(S.stn || {})) if (x.dest) { const y = S.stn[X] = Object.assign({}, x); delete y.dest; if (!Object.keys(y).length) delete S.stn[X]; } S.turnOv = {}; S.nav = []; S.navWant = {}; S.agents.forEach(a => { a.navOut = false; });
       SLOW = CLOSED ? { set: new Set(CLOSED), until: t + 1200, kmh: 40 } : null;
       NAVHOLD = CLOSED && CLOSED0 && CLOSED !== CLOSED0 && S.agents.some(x => x.mode === 'navetta' || x.navBack) ? new Set([...CLOSED].filter(e => !CLOSED0.has(e))) : null;
       CLOSED = null; CLOSED0 = null; usedRuns.clear();
+      // kept in the depot by the closure when they were due out: out now, in the order of their tabelle, one every 4
+      // minutes, and into the service. One whose tabella is over by now (or has it in the depot) stays, unless it stands
+      // on the way out of one that goes: then it goes out first, as in the timetable, and comes back in from San Donato
+      const held = S.agents.filter(a => a.depotHold != null && a.mode === 'static' && a.status === 'parked' && !a.hidden && !a.strike && !a.broken)
+        .map(a => ({ a, sg: planOf(a.k)[a.depotHold] })).filter(x => x.sg && x.sg[1] === 'from_depot').sort((x, y) => x.sg[3][0] - y.sg[3][0]);
+      const goes = new Set(held.filter(x => planNow(x.a.k, t, 1200) === 'out' && planLeft(x.a.k, t) >= 2700));
+      for (let more = true; more;) { more = false;
+        for (const x of held) if (!goes.has(x) && [...goes].some(y => { const d = mapTo(x.a.pid, x.a.d, y.sg[0]); return d != null && d > y.sg[4][0] + 1; })) { goes.add(x); more = true; } }
+      held.forEach((x, i) => { const a = x.a; a.depotHold = null; if (!goes.has(x)) { resumeDay(a, t); return; }
+        a.mode = 'shuttle'; a.status = 'empty'; a.part = [0, last]; a.wait = t + 60 + 240 * [...goes].filter(y => held.indexOf(y) < i).length; a.at = null; a.kept = false; a.legs = [legOfSeg(x.sg, null), { kind: 'assign' }]; a.outNow = true; a.reopenOut = true; });
       for (const a of S.agents) {
+        if (a.outNow) { a.outNow = false; continue; }
+        if (a.depotHold != null) a.depotHold = null;
         if (a.status === 'parked' && !a.hidden && a.mode === 'static' && !a.strike && !a.broken) { resumeDay(a, t); continue; }
         if (a.hidden || a.status === 'parked') continue;
+        // (on its way into a tail, a ricovero or the depot by an order of the DCT: it finishes; it was given a run from
+        // the station it had left, with the stops of that run off the end of its path)
+        if (a.mode === 'inside' && a.legs.some(l => l.kind === 'ricIn' || l.kind === 'ricPark' || l.kind === 'tailpark' || l.kind === 'park' || l.kind === 'depot')) continue;
         a.part = [0, last];
         // the navetta, and a train going back on its track, on a track the wrong way: to the next station, change of cab,
         // back on that track the right way, then on in service (meanwhile no train goes into the stretch: NAVHOLD)
@@ -4321,7 +4404,10 @@ body.player .console, body.pc-console-off .console { display: none !important; }
           }
           a.mode = 'shuttle';
         } else if (a.status === 'stopped' || a.mode === 'inside' || a.status === 'held' || a.mode === 'held' || a.mode === 'navetta') {
-          a.status = a.status === 'stopped' ? 'service' : a.status; a.legs = [{ kind: 'assign' }]; a.mode = 'shuttle';
+          // (on its way out of the depot when the stretch closed, standing at a signal of the depot since: it goes on to San
+          // Donato; with no move left it stood there for ever, and the trains due out after it behind it)
+          const out0 = a.legs[0] && !a.legs[0].kind && a.legs[0].status === 'from_depot' ? a.legs[0] : null;
+          a.status = a.status === 'stopped' ? 'service' : a.status; a.legs = out0 ? [out0, { kind: 'assign' }] : [{ kind: 'assign' }]; a.mode = 'shuttle';
         }
       }
     }
@@ -4343,14 +4429,22 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     function wake(a) {
       if (!a || a.attached != null) return false;
       if (a.mode === 'static' && a.status === 'parked' && a.strikeDepot) { a.strikeDepot = false; resumeDay(a, S.t); return true; }     // (in the depot by its plan)
+      // (sent in off its plan, standing in a place of the rimessa, web/DepotM3.js rimessaPark: out of the depot to San Donato as
+      // the regolatore's recall; it was taken for a train in a tail of Comasina and stayed there, the strike's 15:00)
+      if (a.mode === 'static' && a.status === 'parked' && !a.hidden && a.depotQ != null) { const r = o.depotOut ? o.depotOut(a.depotQ) : null; if (!r) return false;
+        a.mode = 'shuttle'; a.status = 'empty'; a.part = [0, last]; a.v = 0; a.wait = S.t + 60; a.inside = null; a.at = null; a.depotQ = null; a.kept = false;
+        a.legs = [{ pid: r.pid, status: 'from_depot', stops: [], start: r.start, end: r.end }, { kind: 'assign' }]; return true; }
       if (a.hidden) { if (!wakeFree()) return false; a.pid = G.S.pid; a.d = wakeD(); a.hidden = false; a.at = 0; a.arr = 'S'; }
       else if (a.status === 'parked') { a.at = last; a.arr = 'N'; }
       else return false;
       a.mode = 'shuttle'; a.status = 'empty'; a.part = [0, last]; a.v = 0; a.wait = S.t + 60; a.legs = [{ kind: 'assign' }]; a.inside = null; return true;
     }
     // after reopening, a train switched off in the depot: its next run out of the depot (the ones missed are gone)
+    // (only a train in the depot: one switched off in a tail of Comasina or in a ricovero by an order waits there for its
+    // recall; it was given its next run out of the depot and started it from the tail, across the whole line)
+    const onLine = a => [{ N: G.N, S: G.S }].concat(G.pairs || []).some(P => mapTo(a.pid, a.d, P.N.pid) != null || mapTo(a.pid, a.d, P.S.pid) != null);
     function resumeDay(a, t) {
-      const plan = planOf(a.k); if (a.seg0 == null) return;
+      const plan = planOf(a.k); if (a.seg0 == null || a.inTail != null || onLine(a)) return;
       for (let j = Math.max(0, a.seg0); j < plan.length; j++) {
         const s = plan[j]; if (s[3][0] < t - 60) continue;
         if (s[1] !== 'from_depot' && !(s[1] === 'empty' && s.length > 5 && s[5] != null) && !(s[3][0] >= 29 * 3600)) continue;
@@ -4363,6 +4457,17 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       const z = (o.zones && o.zones[a.pid]) || [];
       const at = z.find(x => a.d >= x[0] - 3 && a.d <= x[1] + 3);
       if (at) return { st: at[3], dir: at[3] === 0 ? 'N' : at[3] === last ? 'S' : null };
+      // (a path of its own with no platforms on it, as the way out of the depot to San Donato: the platform of a main path
+      // through the same point; else a train called back from the depot stood at San Donato with nothing to do, holding its
+      // routes, and the depot jammed behind it: the strike's 15:00, Giovanni 21 Nov 2026)
+      // (also on a path with platforms further on but none here: the run out of the depot goes on as a run of the line, and
+      // San Donato is not among its platforms; a train out of the depot after a reopening stood there for ever, 27 Nov 2026)
+      if (o.zones) for (const P of (G.pairs && G.pairs.length ? G.pairs : [{ N: G.N, S: G.S }])) for (const dir of ['N', 'S']) {
+        const mp = P[dir].pid, x = mapTo(a.pid, a.d, mp); if (x == null) continue;
+        const y = (o.zones[mp] || []).find(q => x >= q[0] - 3 && x <= q[1] + 3);
+        if (y) return { st: y[3], dir: y[3] === 0 ? 'N' : y[3] === last ? 'S' : null };
+        // (San Donato binario 3 has no zone on its path: its stops)
+        const ss = P[dir].stops || []; for (let j = 0; j < ss.length; j++) if (Math.abs(x - ss[j]) < 40) { const st = dir === 'N' ? j : last - j; return { st, dir: st === 0 ? 'N' : st === last ? 'S' : null }; } }
       return null;
     }
     function outOfTail(a) {
@@ -4442,6 +4547,14 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       if (a.mode === 'plan' && o.holdAt && o.holdAt(a.k, a.si, a)) { a.v = 0; a.why = 'anello'; return; }
       let leg = a.legs[0];
       while (leg && leg.kind) { a.legs.shift(); if (!marker(a, leg)) return; leg = a.legs[0]; }
+      // out of the depot in the ripresa after a closure: it leaves its place only when a free run from San Donato is near
+      // enough to take (the run to the platform at depot speed, then at most the longest wait at the departure platform,
+      // operations: platform_wait_max_s). It went out at once and stood on binario 3 for 22 minutes waiting for its run,
+      // and the trains in the tails waited behind it (investimento at Porto di Mare, 14 Dec 2026)
+      if (a.reopenOut && S.reopened != null && leg && leg.status === 'from_depot' && a.v === 0 && (a.pid !== leg.pid || Math.abs(a.d - leg.start) < 1)) {
+        const C = freeRuns(0, 'N', S.t - 120, S.t + 7200), need = (leg.end - leg.start) / VYARD + (ops.platform_wait_max_s || 120);
+        if (C.length && C[0].tx - S.t > need) { a.why = 'orario'; return; }
+      }
       if (!leg) {
         if (a.mode === 'plan') { nextPlanLeg(a); return; }
         if (a.mode === 'shuttle' && a.at != null) { a.legs.push(...nextShuttleLegs(a)); return; }
@@ -4492,8 +4605,9 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         // the departure signal is set while the doors are still open (the route is ready when the train leaves)
         // (but not before 30 s from its departure time: the route is always for the train that leaves first. Giovanni,
         // Precedenze 4 and 27: at San Donato a train that arrived first and leaves later took the exit over the crossover
-        // and held up the one leaving before it, Milano Cortina 9 Feb 2026 at 17:59)
-        const early = st && st.dep && leg.plan && leg.start != null && Math.abs(st.d - leg.start) < 1 && S.t < st.dep - 30;
+        // and held up the one leaving before it, Milano Cortina 9 Feb 2026 at 17:59; the runs taken after a reopening too, not
+        // only those of the plan: a train on binario 2 held SD-4 for 14 minutes before its departure, 14 Dec 2026)
+        const early = st && st.dep && (leg.plan || leg.timed) && leg.start != null && Math.abs(st.d - leg.start) < 1 && S.t < st.dep - 30;
         if (S.t < a.dwellUntil) { if (S.t >= a.dwellUntil - 10 && leg.stops.length > 1 && !early) authority(a, leg); a.why = fx ? 'guasto' : ex ? 'sosta' : null; return; }
         if (!st || leg.stops.length === 1 && st.d >= leg.end - 0.5) {      // last stop of the run: it ends here
           leg.stops.shift(); a.stopAt = null; a.legs.shift(); if (leg.arrive) { a.at = leg.arrive.at; a.arr = leg.arrive.dir; } return;
@@ -4558,6 +4672,9 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         S.t += DT; S.rt.t = S.t; refresh(); atoTick(); if (FX) FX.tick(); if (ZONES.length) zoneTick();
         for (const a of S.agents) {
           const p0 = a.pid, n0 = a.d + half;
+          // (sent home after a reopening while its tabella had it in the depot: out again when the tabella is)
+          if (a.backAt != null && S.t >= a.backAt && !S.cl && a.mode === 'static' && (a.hidden || a.status === 'parked') && !a.strike && !a.broken) {
+            a.backAt = planNow(a.k, S.t, 0) !== 'out' || wake(a) ? null : S.t + 30; }
           stepAgent(a);
           if (a.v > 0.5 && S.rt.wants && S.rt.wants[a.k]) delete S.rt.wants[a.k];     // it moves: it no longer waits
           if (IL) IL.release(S.il, a.k, a.pid, a.d + half, a.hidden || a.status === 'parked', a.pid === p0 ? n0 : null, a.v);
@@ -4632,8 +4749,12 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       // called back into the line, during or after a closure: out of its place in the depot to San Donato (legs from the
       // page), or out of its tail, then into the service of the part it is in (as after a reopening)
       if (e.what === 'recall') { if (a.mode !== 'static' || a.hidden || a.broken || a.v > 0.05) return false;
-        if (a.inTail === 'brenta') { if (S.cl) return false; const L0 = brentaOut(a); if (!L0) return false; e = Object.assign({}, e, { legs: L0 }); a.inTail = null; }
-        a.legs = (e.legs || []).map(l => Object.assign({}, l)).concat([{ kind: 'assign' }]); a.mode = 'shuttle'; a.status = 'empty'; a.wait = 0; a.kept = false; a.depotQ = null; a.at = null;
+        // (in a ricovero: out by its itinerary, after the reopening, or during the closure too when its station is open, as
+        // the sheet says; one that changes cab at its station joins the service there)
+        let tailJoin = false;
+        if (a.inTail != null) { const R = RIC[a.inTail]; if (!R || (S.cl && !(R.outClosed && partOf(R.back)))) return false;
+          const L0 = ricOut(a, R); if (!L0) return false; e = Object.assign({}, e, { legs: L0 }); a.inTail = null; tailJoin = L0.some(l => l.kind === 'join'); }
+        a.legs = (e.legs || []).map(l => Object.assign({}, l)).concat(tailJoin ? [] : [{ kind: 'assign' }]); a.mode = 'shuttle'; a.status = 'empty'; a.wait = 0; a.kept = false; a.depotQ = null; a.at = null;
         S.log.push({ t: S.t, k: a.k, recall: true }); return true; }
       if (e.what === 'keep') { if (a.hidden || a.mode !== 'plan' || a.legs.some(l => !l.kind && l.status === 'service')) return false; a.mode = 'static'; a.status = 'parked'; a.v = 0; a.kept = true; return true; }
       if (e.what === 'insert') { a.pid = e.pid; a.d = e.d; a.v = 0; a.mode = 'plan'; a.si = -1; a.legs = []; a.wait = 0; a.hidden = false; a.status = 'parked'; delete S.rt.routes[a.k]; return true; }
@@ -4752,9 +4873,15 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     }
     const nodeEnd = ([ei, dir]) => dir > 0 ? netEdges[ei].b : netEdges[ei].a;
     const NDEG = new Map(); netEdges.forEach((e, i) => { for (const nd of [e.a, e.b]) NDEG.set(nd, (NDEG.get(nd) || []).concat([i])); });
-    // a path of the game from its track pieces [[ei, dir, x0, x1]]: signals, speeds, platforms (S.rtp keeps it for the saves)
+    // a path of the game from its track pieces [[ei, dir, x0, x1]]: signals, speeds, platforms (S.rtp keeps it for the saves).
+    // The same pieces from the same point asked again: the path made before (every itinerary followed, every ricovero and
+    // every look for a signal on a way made a new one, and the saves carried them all: they only grew, a week in the page)
+    const RTKEY = new Map(), rtKey = e => e.map(x => x[0] + (x[1] > 0 ? '+' : '-') + Math.round(x[2] * 10)).join(' ');
     function makePath(e, pid) {
-      const np = pid != null ? pid : pathEdges.length;
+      const key = rtKey(e);
+      if (pid == null) { const p0 = RTKEY.get(key); if (p0 != null && pathEdges[p0] && pathEdges[p0].game && rtKey(pathEdges[p0].e) === key) {
+        if (!(S.rtp || []).some(x => x.pid === p0)) (S.rtp = S.rtp || []).push({ pid: p0, e: pathEdges[p0].e }); return p0; } }
+      const np = pid != null ? pid : pathEdges.length; RTKEY.set(key, np);
       // the switches taken in deviata (not their two pieces of running line): the speed of the deviata there
       const div = [];
       for (let i = 0; i + 1 < e.length; i++) { const nd = nodeEnd(e[i]), es = NDEG.get(nd) || []; if (es.length < 3) continue;
@@ -4801,17 +4928,12 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     function pcFollow(a, n) {
       const pr = S.rt.pcRoutes && S.rt.pcRoutes[n], it = pr && ITS[pr.id]; if (!it || !it.ways || !it.ways[0]) return false;
       const pe = pathEdges[a.pid], sg = (o.sigall[a.pid] || []).find(x => x[1] === n && x[0] > a.d - 5); if (!pe || !sg) return false;
-      const W = it.ways[0], i = pe.e.findIndex(([, , x0, x1]) => sg[0] >= x0 - 0.01 && sg[0] <= x1 + 0.01); if (i < 0) return false;
-      // (a signal at the very end of a piece: the itinerary may start on that piece or on the next one)
-      const j = pe.e[i][0] === W[0] ? i : i + 1 < pe.e.length && pe.e[i + 1][0] === W[0] ? i + 1 : -1;
-      const e = pe.e.slice(0, (j >= 0 ? j : i) + 1).map(x => x.slice());
-      for (let q = j >= 0 ? 1 : 0; q < W.length; q++) { const last_ = e[e.length - 1], X = nodeEnd(last_), E = netEdges[W[q]]; if (!E) return false;
-        if (E.a !== X && E.b !== X) return false; const dir = E.a === X ? 1 : -1, x0 = last_[3]; e.push([W[q], dir, x0, x0 + (E.len || 1)]); }
+      const e = spliceWay(a.pid, sg[0], it.ways[0]); if (!e) return false;
       const np = makePath(e);
       // the end: the red of the end signal of the itinerary (else the end of its track: a tail)
       const sm = it.end != null ? (o.sigall[np] || []).find(x => x[1] === it.end && x[0] > sg[0] + 5) : null;
       const end = sm ? sm[0] - half - 3 : e[e.length - 1][3] - half - 5;
-      if (end < a.d + 1) { pathEdges[np] = null; S.rtp = S.rtp.filter(x => x.pid !== np); return false; }
+      if (end < a.d + 1) return false;        // (the path stays: another train may be on the same one)
       const contra = /contromano/.test(it.sense || '') && !/rientra/.test(it.sense || '');
       const svc = a.status === 'service' && !(a.legs[0] && a.legs[0].status !== 'service');
       const stops = svc ? stopsOn(np, a.d + half + 5, end + 6).filter(z => !(S.stn[z.st] && S.stn[z.st].closed)) : [];
@@ -4823,16 +4945,22 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       S.log.push({ t: S.t, k: a.k, pcf: it.id });
       return true;
     }
-    // ---------- the tail of Brenta during a closure (Giovanni 20 Nov 2026) ----------
-    // A train inside the closed stretch going towards San Donato, north of Lodi T.I.B.B.: to Lodi, everybody off, then by
-    // BRE-2 (#A277 → the tail) into the tail of Brenta, where it stays switched off. After the reopening the DCT calls it
-    // back (regolatore): by BRE-1 to the platform of Brenta, binario 1, and on towards San Donato in service.
-    const BRE_IN = 'BRE-2', BRE_OUT = 'BRE-1';
+    // ---------- the ricoveri of a closure (the Excel's sheet Ricoveri; Giovanni 20 and 21 Nov 2026) ----------
+    // A train inside the closed stretch, going the ricovero's way with its station ahead: to that station, everybody off,
+    // then by the itinerary of the way in into the tail or the rimessa track, where it stays switched off. Called back by
+    // the regolatore when its way out is open: by the itinerary of the way out, and into service again.
+    // - the tail of Brenta (BRE): off at Lodi T.I.B.B., in by BRE-2 up to the end signal; out after the reopening by BRE-1
+    //   to the platform of Brenta, binario 1, and on towards San Donato with the first run
+    // - Bin rimessa Centrale 2 (CEN2), the tunnel towards the M2 off binario 2: off at Repubblica, in by REP-3, the whole
+    //   train past #A138 (its change of cab there, beyond the signal that then clears its way out); out only towards
+    //   Repubblica, by REP-10 on the illegal to binario 2: the passengers get on, change of cab, in service to Comasina
+    // Nothing of a ricovero is written here: the itineraries, the stations and the texts are the sheet's rows.
     // the track pieces of an itinerary's way after the end of path pid at its signal sgD: the path's pieces up to there,
     // then the way's; null when the way does not go on from there
     function spliceWay(pid, sgD, W) {
       const pe = pathEdges[pid]; if (!pe) return null;
       const i = pe.e.findIndex(([, , x0, x1]) => sgD >= x0 - 0.01 && sgD <= x1 + 0.01); if (i < 0) return null;
+      // (a signal at the very end of a piece: the itinerary may start on that piece or on the next one)
       const j = pe.e[i][0] === W[0] ? i : i + 1 < pe.e.length && pe.e[i + 1][0] === W[0] ? i + 1 : -1;
       const e = pe.e.slice(0, (j >= 0 ? j : i) + 1).map(x => x.slice());
       for (let q = j >= 0 ? 1 : 0; q < W.length; q++) { const L_ = e[e.length - 1], X = nodeEnd(L_), E = netEdges[W[q]]; if (!E || (E.a !== X && E.b !== X)) return null;
@@ -4847,32 +4975,51 @@ body.player .console, body.pc-console-off .console { display: none !important; }
         e.push([W[q], E.a === X ? 1 : -1, L_[3], L_[3] + (E.len || 1)]); }
       return e;
     }
-    function brentaPlan(a) {
-      const I = a.inside, it = ITS[BRE_IN], X = G.names.findIndex(n => /^LODI/.test(n)); if (!I || I.dir !== 'S' || !it || X < 0) return null;
-      const q = I.stops.findIndex(z => z.st === X); if (q < I.q) return null;
+    const normSt = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), stIdx = name => { const n = normSt(name); return n ? G.names.findIndex(x => normSt(x).startsWith(n)) : -1; };
+    const RIC = {};
+    for (const r of o.ricoveri || []) {
+      if (!r.id || !ITS[r.entra] || !ITS[r.esce]) continue;
+      RIC[r.id] = { id: r.id, IN: r.entra, OUT: r.esce, dir: stIdx(r.verso) === last ? 'N' : 'S', X: stIdx(r.scende_a), back: stIdx(r.rientra_a), label: r.ordine || r.nome || r.id,
+        beyond: /oltre/i.test(r.si_ferma || ''),                  // (the whole train beyond the signal of the way out; else up to the end signal of the way in)
+        outClosed: /stazione/i.test(r.esce_quando || ''),         // (out also during the closure, when its station is open; else after the reopening only)
+        join: /cambio banco/i.test(r.rientro || '') };            // (at its station it changes cab and takes the service; else the first run from where it comes out)
+    }
+    // where the start signal of the way out is on a path going in (from the way out, where it faces the train)
+    function ricOutSig(R, np) {
+      const it = ITS[R.OUT], eo = wayAlone(it.ways[0]); if (!eo) return null;
+      const po = makePath(eo), s = (o.sigall[po] || []).find(x => x[1] === it.start); return s ? mapTo(po, s[0], np) : null;
+    }
+    // (one train in a ricovero: not a second one while a train stands there or is on its way in; two were sent to Brenta in
+    // a total closure, the second stood on the line behind the first and at the reopening the line jammed behind it)
+    const ricTaken = (R, a) => S.agents.some(b => b !== a && !b.hidden && (b.inTail === R.id || b.legs.some(l => (l.kind === 'ricIn' || l.kind === 'ricPark') && l.ric === R.id)));
+    function ricPlan(a, R) {
+      const I = a.inside, it = ITS[R.IN]; if (!I || I.dir !== R.dir || R.X < 0 || ricTaken(R, a)) return null;
+      const q = I.stops.findIndex(z => z.st === R.X); if (q < 0 || q < I.q) return null;
       const d0 = I.pid === a.pid ? a.d : mapTo(a.pid, a.d, I.pid); if (d0 == null) return null;
       const sg = (o.sigall[I.pid] || []).find(x => x[1] === it.start && x[0] > I.stops[q].d); if (!sg) return null;
-      const e = spliceWay(I.pid, sg[0], it.ways[0]); if (!e) return null;
+      if (!spliceWay(I.pid, sg[0], it.ways[0])) return null;
       const legs = [];
       if (q > I.q || Math.abs(I.stops[q].d - d0) > 5) legs.push({ pid: I.pid, status: 'empty', stops: [], end: I.stops[q].d, start: d0, rev: a.pid !== I.pid });
-      legs.push({ kind: 'unload' }, { kind: 'brentaIn', sgD: sg[0], n: it.start });
-      return { legs, after: () => { a.brenta = { ph: 'in' }; } };
+      legs.push({ kind: 'unload' }, { kind: 'ricIn', ric: R.id, sgD: sg[0], n: it.start });
+      return { legs, after: () => {} };
     }
-    function brentaIn(a, m) {
-      const it = ITS[BRE_IN], e = spliceWay(a.pid, m.sgD, it.ways[0]); if (!e) { a.legs.unshift({ kind: 'stopped' }); return false; }
-      const np = makePath(e), sm = it.end != null ? (o.sigall[np] || []).find(x => x[1] === it.end && x[0] > m.sgD + 5) : null;
-      const end = sm ? sm[0] - half - 3 : e[e.length - 1][3] - half - 5;
-      a.pid = np; a.status = 'empty'; RT.authorize(S.rt, 'id:' + BRE_IN); if (RT.isPcSignal(m.n)) RT.authorize(S.rt, 'n:' + m.n);      // (the DCT's order)
-      a.legs = [{ pid: np, status: 'empty', stops: [], start: a.d, end, pcf: { n: m.n, id: BRE_IN } }, { kind: 'brentaPark' }];
+    function ricIn(a, m) {
+      const R = RIC[m.ric], it = R && ITS[R.IN], e = it && spliceWay(a.pid, m.sgD, it.ways[0]); if (!e) { a.legs.unshift({ kind: 'stopped' }); return false; }
+      const np = makePath(e), L_ = e[e.length - 1][3]; let end = L_ - half - 5;
+      if (R.beyond) { const so = ricOutSig(R, np); if (so != null) end = Math.min(end, so + half + 5); }      // (the rear 5 m past it; never past the end of the track)
+      else { const sm = it.end != null ? (o.sigall[np] || []).find(x => x[1] === it.end && x[0] > m.sgD + 5) : null; if (sm) end = sm[0] - half - 3; }
+      a.pid = np; a.status = 'empty'; RT.authorize(S.rt, 'id:' + R.IN); if (RT.isPcSignal(m.n)) RT.authorize(S.rt, 'n:' + m.n);      // (the DCT's order)
+      a.legs = [{ pid: np, status: 'empty', stops: [], start: a.d, end, pcf: { n: m.n, id: R.IN } }, { kind: 'ricPark', ric: R.id }];
       return true;
     }
-    function brentaOut(a) {
-      const it = ITS[BRE_OUT]; if (!it) return null;
-      const e = wayAlone(it.ways[0]); if (!e) return null;
+    function ricOut(a, R) {
+      const it = ITS[R.OUT], e = wayAlone(it.ways[0]); if (!e) return null;
       const np = makePath(e), d0 = mapTo(a.pid, a.d, np); if (d0 == null) return null;
       const sm = (o.sigall[np] || []).find(x => x[1] === it.end && x[0] > d0); if (!sm) return null;
-      RT.authorize(S.rt, 'id:' + BRE_OUT); if (RT.isPcSignal(it.start)) RT.authorize(S.rt, 'n:' + it.start);
-      return [{ pid: np, status: 'empty', stops: [], start: d0, end: sm[0] - half - 3, rev: true, pcf: { n: it.start, id: BRE_OUT } }];
+      RT.authorize(S.rt, 'id:' + R.OUT); if (RT.isPcSignal(it.start)) RT.authorize(S.rt, 'n:' + it.start);
+      const legs = [{ pid: np, status: 'empty', stops: [], start: d0, end: sm[0] - half - 3, rev: true, pcf: { n: it.start, id: R.OUT } }];
+      if (R.join && R.back >= 0) legs.push({ kind: 'join', st: R.back, dir: R.dir });
+      return legs;
     }
     // past the end signal of an itinerary there is only plain line (no switch: no itinerary starts there, as #A322 at
     // Centrale FS on binario 2 the wrong way): the train goes on along its track, its signals open for it (the illegal
@@ -4954,6 +5101,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       const out0 = instrOptions0(a, k);
       return ill.some(x => x.key === 'ill:dep') ? out0.filter(x => x.key !== 'dep').concat(ill) : out0.concat(ill);
     }
+    const tailsLeft = a => (G.pairs && G.pairs.length ? G.pairs : [{ N: G.N, S: G.S }]).filter(p => tailFree(a, p.N)).length - S.agents.filter(b => b !== a && !b.hidden && b.legs.some(l => l.kind === 'tailpark')).length;
     function instrOptions0(a, k) {
       const I = a.inside, dir = I.dir, out = [], rev = REVP[dir];
       for (let i = I.q + 1; i < I.stops.length; i++) { const Y = I.stops[i], P = partOf(Y.st);
@@ -4964,8 +5112,9 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       if (dir === 'S' && I.end != null) out.push({ key: 'dep', label: 'Avanti fino a San Donato e in deposito' });
       // (Giovanni 20 Nov 2026: "può ordinare ad un treno di andare nel tronchetto di Brenta fino a riapertura ... deve far
       // scendere tutti a Lodi TIBB"; at the reopening it waits for the order to go on towards San Donato)
-      if (dir === 'S' && brentaPlan(a)) out.push({ key: 'BRE', label: 'Scende tutti a Lodi T.I.B.B. e va nel tronchetto di Brenta fino alla riapertura' });
-      if (dir === 'N' && I.stops[I.stops.length - 1].st === last && !out.some(x => !x.back && x.open)) out.push({ key: 'tail', label: 'Avanti fino a Comasina e in tronchetto' });
+      // (only with a tail free for it: not the ones taken, nor the ones other trains have been sent to)
+      if (dir === 'N' && I.stops[I.stops.length - 1].st === last && !out.some(x => !x.back && x.open) && tailsLeft(a) > 0) out.push({ key: 'tail', label: 'Avanti fino a Comasina e in tronchetto' });
+      for (const R of Object.values(RIC)) if (dir === R.dir && ricPlan(a, R)) out.push({ key: R.id, label: R.label });
       // the trains in the way now (the train would wait behind them, or face them)
       for (const x of out) { const p = instrPlan(a, x.key), l = p && p.legs[0]; x.blocked = l ? trainsOn(l.pid, l.start, l.end, k) : []; }
       return out;
@@ -4993,9 +5142,9 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       }
       if (key === 'dep') { const d0 = onto(I.pid); if (d0 == null) return null;
         return { legs: [{ pid: I.pid, status: 'empty', stops: [], end: I.end, start: d0, rev: a.pid !== I.pid }, { kind: 'depot' }], after: () => {} }; }
-      if (key === 'BRE') return brentaPlan(a);
+      if (RIC[key]) return ricPlan(a, RIC[key]);
       if (key === 'tail') { const d0 = onto(I.pid), Y = I.stops[I.stops.length - 1]; if (d0 == null) return null;
-        return { legs: [{ pid: I.pid, status: 'empty', stops: [], end: Y.d, start: d0, rev: a.pid !== I.pid }, { kind: 'tailpark' }], after: () => {} }; }
+        return { legs: [{ pid: I.pid, status: 'empty', stops: [], end: Y.d, start: d0, rev: a.pid !== I.pid }, { kind: 'tailpark' }], after: () => { I.q = I.stops.length - 1; } }; }
       return null;
     }
     // the trains standing (or running) on a stretch of a path now: the PC sees them on the panel before sending a train
@@ -5166,7 +5315,12 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     const washRole = s => s && typeof s[6] === 'string' && s[6].startsWith('wash:') ? s[6].slice(5) : null;
     const name = q => { const i = (F.engine.net.depot || []).findIndex(d => String(d.node) === String(q)); return i >= 0 ? (F.engine.net.depot[i].name || '').replace('Deposito binario ', 'D') : 'posto ' + q; };
     const low = q => LOW.includes(name(q));
-    const taken = () => new Set([...Object.values(F.depot.at), ...Object.values(F.depot.target)].filter(Boolean));
+    // (a place is taken also while the train that left it still stands on its track: held at a signal a few metres out of
+    // it, its place was given to the next train in, which drove into it; Giovanni 27 Nov 2026, a day with an investimento)
+    const taken = () => new Set([...Object.values(F.depot.at), ...Object.values(F.depot.target), ...Object.values(F.depot.leaving || {})].filter(Boolean));
+    function clearOf(a, q) { const P = F.depotPaths[q], o = P && Object.values(P.out)[0]; if (!o || !a || a.hidden) return true;
+      const d = F.ag.mapTo(a.pid, a.d, o.pid); return d == null || Math.abs(d - o.start) > 2 * F.engine.half + 5; }
+    const leaves = (k, q) => { if (q != null) (F.depot.leaving = F.depot.leaving || {})[k] = String(q); delete F.depot.at[k]; };
     const restamp = tr => { tr.starts = tr.segs.map(x => x[3][0]); };
 
     // ---------- where trains stand ----------
@@ -5227,7 +5381,9 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     function leavingSoon(q, t) {
       for (const [k2, at] of Object.entries(F.depot.at)) { if (String(at) !== String(q)) continue;
         const tr = F.trains[k2], a = F.ag.agents()[k2], j = a ? nextOut(tr, Math.min(a.si, tr.segs.length - 1)) : -1;
-        if (j >= 0 && tr.segs[j][3][0] - t < 900 && !isBack(tr.segs[j], q)) return true; }
+        if (j >= 0 && tr.segs[j][3][0] - t < 900 && !isBack(tr.segs[j], q)) return true;
+        // (off its plan: on its way out after a reopening, kept in by the closure when it was due out, due out again)
+        if (a && (a.depotHold != null || (a.backAt != null && a.backAt - t < 900) || (a.mode !== 'plan' && a.mode !== 'static' && (a.legs || []).some(l => !l.kind && l.status === 'from_depot' && !isBack([l.pid], q))))) return true; }
       return false;
     }
     const isBack = (s, q) => { const B = (F.depotPaths[q] || {}).outBack; return !!B && Object.values(B).some(o => o.pid === s[0]); };
@@ -5254,11 +5410,15 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       if (!F.depotPaths || !F.ag) return;
       if (!F.depot) init();
       F.ag.agents().forEach((a, k) => {
+        // (the place it left: free when the whole train is off its track)
+        if (F.depot.leaving && F.depot.leaving[k] != null && (F.depot.at[k] != null || clearOf(a, F.depot.leaving[k]))) delete F.depot.leaving[k];
+        // (out of its place in a mode of its own, called back or back to work after a strike)
+        if (!a.hidden && a.mode !== 'plan' && a.mode !== 'static' && a.depotQ == null && a.officina == null && F.depot.at[k] != null && a.v > 0.5) { leaves(k, F.depot.at[k]); return; }
         const tr = F.trains[k], si = Math.min(a.si, tr.segs.length - 1), s = tr.segs[si]; if (!s || a.hidden || a.mode !== 'plan' && a.mode !== 'static') return;
         if (a.officina != null) { F.depot.at[k] = String(a.officina); delete F.depot.target[k]; return; }      // in the officina for a fault
         if (a.depotQ != null && a.mode === 'static') { F.depot.at[k] = String(a.depotQ); delete F.depot.target[k]; return; }   // sent in off its plan: its place
         let at = F.depot.at[k];
-        if (at != null && !(placeOf(s) === at && standsAt(a, s, tr, si))) { delete F.depot.at[k]; at = null; }     // it has left its place
+        if (at != null && !(placeOf(s) === at && standsAt(a, s, tr, si))) { leaves(k, at); at = null; }     // it has left its place
         if (at == null && F.depot.target[k] == null && standsAt(a, s, tr, si) && !taken().has(placeOf(s))) { at = F.depot.at[k] = placeOf(s); }
         // on the way in: a place, given once (on platform 1, #A40)
         const inRun = placeOf(s) && !isOut(tr, si) && s[3][0] < RESERVE_T && !loopRole(s) && !washRole(s);
@@ -5545,8 +5705,15 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     // one on top of the other at the end of the way in, Giovanni 20 Nov 2026)
     function rimessaPark(k) {
       if (!F.depotPaths) return null; if (!F.depot) init();
-      if (F.depot.at[k] != null) { const P0 = F.depotPaths[F.depot.at[k]], o0 = P0 && Object.values(P0.out)[0]; if (o0) return { q: F.depot.at[k], pid: o0.pid, d: o0.start }; }
-      const tk = taken(), q = F.depot.target[k] != null && !tk.has(String(F.depot.target[k])) ? String(F.depot.target[k]) : pickAny();
+      // (its place already: still a place of the rimessa, plain; without it the engine took it for a train broken, into the
+      // officina, and at the end of a strike it could not come out)
+      if (F.depot.at[k] != null) { const P0 = F.depotPaths[F.depot.at[k]], o0 = P0 && Object.values(P0.out)[0]; if (o0) return { q: F.depot.at[k], pid: o0.pid, d: o0.start, plain: true }; }
+      // (an east place only with its west one really taken, a train standing there: given to a train still on its way
+      // only, the way in to it went through this train, and the two waited for each other; the strike, 21 Nov 2026)
+      const tk = taken(), here = new Set(Object.values(F.depot.at).map(String));
+      const ok = q => { const h = halfOf(q), p = pairOf(q); if (!h) return true; if (h === 'W') return !tk.has(String(p)); return here.has(String(p)) && !leavingSoon(p, F.ag.S.t); };
+      const free = Object.keys(F.depotPaths).filter(q => !tk.has(q) && ok(q)), tg = F.depot.target[k] != null ? String(F.depot.target[k]) : null;
+      const q = tg && free.includes(tg) ? tg : free.find(x => !low(x)) || free[0] || pickAny();
       const P = q != null && F.depotPaths[q], o = P && Object.values(P.out)[0]; if (!o) return null;
       F.depot.at[k] = q; delete F.depot.target[k];
       return { q, pid: o.pid, d: o.start, plain: true };
@@ -5888,7 +6055,6 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       if (c && c.line) { bindPhoneSecs(); bindStation();
         const rp = document.getElementById('phoneRepeat'); if (rp) rp.onclick = () => { const last = c.lastOS; sayPhone('DCT', tx('stazione.telefono.ripeti'), 'pc'); stationSays(tx('stazione.telefono.ripeto', { testo: last }), 1200); }; }
     }
-    const drawPhoneLog = drawPhone;
     function stationSays(text, delayMs = 1800) {
       const who = radioStation; if (!who) return; phoneTx.classList.add('on');
       setTimeout(() => { sayPhone(osName(who.F, who.X), text, 'dr', who.X); phoneCmdHtml = ''; drawPhone(); }, delayMs);
@@ -5953,7 +6119,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
       for (const c of CONV.values()) if (c.callback && !emergencyAt(c.F, c.X)) { c.callback = false; osIncoming(c.F, c.X, tx('stazione.emergenza.richiamo', { stazione: c.name }), 'call', true); }
     }
     function stationCmds() {
-      const { F, X } = radioStation, G = F.engine.G, st = F.ag.S.stn[X] || {}, here = trainsHere(F, X), tn = a => trainNo(F, F.trains[a.k]);
+      const { F, X } = radioStation, st = F.ag.S.stn[X] || {}, here = trainsHere(F, X), tn = a => trainNo(F, F.trains[a.k]);
       const pend = stPending.filter(p => p.F === F && p.X === X), H = osHours ? osHours(F)[X] : null;
       let h = stClosed(F, X) ? `<div class="lbl">Stazione chiusa${H && state.t < H.open ? ': apre alle ' + fmt(H.open) : ''}</div>` : '';
       h += radioSec('stsit', 'Situazione', `<div class="row"><button data-st="sit">Chiedi la situazione</button></div>`, '', true);
@@ -6311,20 +6477,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     // ---- via impedita: a train stopped in front of a red signal calls the DCO on the radio. No answer for now: the train
     // stays where it is until the signal clears by itself, then says it is moving again. Only when the train should be
     // moving by the timetable, and only after 5 minutes held at the same signal. ----
-    const redStops = new Map(), dcoCalls = [];
-    function sigName(bl) {
-      if (bl.kind === 'throat') return tx('pezzo.segnale.protezione_sezione', { dove: bl.name.trim() });
-      const n = cap(bl.name.slice(2)).replace(' (Blocco)', '').replace(' Arrivo', '');
-      return bl.kind === 'entry' ? tx('pezzo.segnale.protezione', { dove: n }) : bl.kind === 'departure' ? tx('pezzo.segnale.partenza', { dove: n.split(' → ')[0] }) : tx('pezzo.segnale.blocco', { dove: n.replace(' → ', ' – ') });
-    }
-    // does the timetable plan have this train standing still at time t? (then a red ahead is normal, no call)
-    function planStanding(tr, t) {
-      const st = tr.starts; if (!st || t < st[0]) return true;
-      let lo = 0, hi = st.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (st[m] <= t) lo = m; else hi = m - 1; }
-      const ts = tr.segs[lo][3], ds = tr.segs[lo][4]; if (t >= ts[ts.length - 1]) return true;
-      let i = 0; while (i < ts.length - 2 && ts[i + 1] <= t) i++;
-      return ds[i + 1] === ds[i];
-    }
+    const dcoCalls = [];
     // emergency: what the drivers say on their own (stopped by the closure, red signal for 5 minutes, very late)
     const CALLS = {};
     // depot on manual: the next depot signal a train needs (a shunting or depot protection signal still red for it)
@@ -6396,42 +6549,8 @@ body.player .console, body.pc-console-off .console { display: none !important; }
     }
     function dcoTick() {
       const F = m3eng(); if (!F || !state.engine) return;
-      if (F.ag) { emergencyCalls(F); return; }
-      return;
-      const AR = F.engine.throatR || [], BR = AR.filter(r => r.block), BL = F.engine.blocks || [], half = F.engine.half;
-      const occ = F.trains.map(tr => trainState(F, tr, state.t));
-      const inside = (R, k) => occ.some((q, j) => j !== k && q.status !== 'parked' && R.ranges[q.pid] && q.d >= R.ranges[q.pid][0] - half + R.pad && q.d <= R.ranges[q.pid][1] + half);
-      F.trains.forEach((tr, k) => {
-        const o = occ[k]; let red = null;
-        if (o.status !== 'parked' && o.seg >= 0 && o.v === 0 && !planStanding(tr, state.t)) {
-          // the section in front of the nose (a block, or the terminal junction / a tail) is taken by another train
-          // standing at a signal (within 40 m of the start of a section), with the route behind it not free: the section
-          // itself or the junction / tail it leads to (up to 400 m ahead)
-          const gapOf = R => { const r = R.ranges[o.pid]; return r ? r[0] + (R.pad || 0) - (o.d + half) : null; };
-          const atSig = AR.some(R => { const g = gapOf(R); return g != null && g >= -3 && g <= 40; });
-          const ahead = atSig ? AR.filter(R => { const g = gapOf(R); return g != null && g >= -3 && g <= 400; }) : [];
-          if (ahead.some(R => inside(R, k))) {
-            const bi = BR.findIndex(R => { const r = R.ranges[o.pid]; return r && Math.abs(r[0] - (o.d + half)) <= 40; });
-            const th = ahead.find(R => !R.block && inside(R, k));
-            red = bi >= 0 ? BL[bi] : { kind: 'throat', name: '  ' + (th ? th.name : 'sezione') };
-          }
-        }
-        const w = redStops.get(tr);
-        if (!red) { if (w) { if (w.called) say('T' + trainNo(F, tr), tx('chiamata.rosso.via_libera_segnale', { treno: trainNo(F, tr), segnale: w.name }), 'dr'); redStops.delete(tr); } return; }
-        if (!w) {
-          // at a platform = a timetable stop of the planned run, not just near a station
-          const ps = tr.segs[o.seg], pds = ps && ps[0] === o.pid ? ps[4] : [];
-          let plat = false; for (let i = 1; i < pds.length; i++) if (pds[i] === pds[i - 1] && Math.abs(pds[i] - o.d) < 5) plat = true;
-          // Giovanni: no call at once; only after 5 minutes held at the same signal
-          redStops.set(tr, { since: state.t, name: sigName(red), wait: 300, called: false, plat }); return;
-        }
-        if (!w.called && state.t - w.since >= w.wait) {
-          w.called = true; dcoCalls.push({ t: state.t, train: trainNo(F, tr), sig: w.name });
-          if (env.onCall) env.onCall(F, tr); if (radioEl.hidden) openRadio(F, tr);
-          radioEl.classList.add('calling'); setTimeout(() => radioEl.classList.remove('calling'), 4000);
-          say('T' + trainNo(F, tr), tx('chiamata.rosso.cinque_minuti', { treno: trainNo(F, tr), segnale: w.name }), 'call');
-        }
-      });
+      if (F.ag) emergencyCalls(F);
+      // (the DCO before the agents, calls from the timetable's plan, was here: dead since the agents drive every train)
     }
     // the driver reports when the ordered stop starts and ends
     function radioTick() {
@@ -6446,7 +6565,7 @@ body.player .console, body.pc-console-off .console { display: none !important; }
 
 
     return { say, sayPhone, osIncoming, phonePending, phoneConv: X => CONV.get(X), closeConv,
-             phoneList: () => [...CONV.values()].filter(c => c.open).map(c => ({ X: c.X, name: c.name, pending: !!c.pending, line: !!c.line })), drawPhoneCmds, cap, trainNo, openRadio, openStationRadio, osCall, osName, radioTick, dcoTick, closingTick, applyAlt, tailChain, tailBusy, dcoCalls, firstRuns, lastRuns, sigName,
+             phoneList: () => [...CONV.values()].filter(c => c.open).map(c => ({ X: c.X, name: c.name, pending: !!c.pending, line: !!c.line })), drawPhoneCmds, cap, trainNo, openRadio, openStationRadio, osCall, osName, radioTick, dcoTick, closingTick, applyAlt, tailChain, tailBusy, dcoCalls, firstRuns, lastRuns,
              radioEl, isOpen: () => !radioEl.hidden, current: () => radioTrain, nextStop };
   }
   const api = { create };
@@ -6877,7 +6996,6 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   // ---- the panels of a line with the capabilities bivi and aspetti_codici (the M2) ----
   (function () {
     const FD = FLEETDATA ? FLEETDATA.fleets.find(f => f.line === LINE) : null;
-    const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     if (hasCap('aspetti_codici')) {
       const A = (FD && FD.codici && FD.codici.aspetti) || [], v = x => x == null || x === '' ? '—' : esc(x);
       document.getElementById('aspTab').innerHTML = A.length ? `<table><tr><th>Aspetto</th><th>Codice</th><th>Scaglione</th><th>Leonardo</th><th>Meneghino</th></tr>${A.map(a =>
@@ -7315,93 +7433,6 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     }
     return rows;
   }
-  // short timetable: last stop, next two, destination; the button shows every stop
-  function stopListShort(tr, t, pos) {
-    const idx = []; for (let i = 0; i < tr.st.length; i++) if (tr.st[i] >= 0) idx.push(i);
-    const p0 = posIndex(tr, t, pos); let k = idx.findIndex(i => i >= p0); if (k < 0) k = idx.length;
-    const row = (i, cls) => `<li class="${cls}"><time>${fmt(tr.ts[i])}${lateTxt(pos, i, p0)}</time><span>${D.stops[tr.st[i]][0]}</span></li>`;
-    let rows = '';
-    if (k > 0) rows += row(idx[k - 1], 'past');
-    for (let j = k; j < Math.min(k + 2, idx.length); j++) rows += row(idx[j], j === k ? 'next' : '');
-    const last = idx.length - 1;
-    if (last >= k + 2) {
-      const skipped = last - (k + 2);
-      if (skipped > 0) rows += `<li class="gap"><time></time><span>⋯ ${skipped} ${skipped === 1 ? 'fermata' : 'fermate'}</span></li>`;
-      rows += row(idx[last], 'dest');
-    }
-    return rows;
-  }
-  // doors: open while the train stands at a stop in service (a moment after stopping until just before leaving)
-  function doorsOpen(F, tr, t) {
-    const useLive = F.engine && state.engine && tr.live, SG = useLive ? tr.live : tr.segs;
-    for (let k = 0; k < SG.length; k++) {
-      const s = SG[k], ts = s[3], ds = s[4];
-      if (t < ts[0]) {               // between two segments: passengers getting off at the terminus
-        const p = SG[k - 1]; if (!p || p[1] !== 'service') return false;
-        const end = p[3][p[3].length - 1]; return t >= end + 2 && t <= Math.min(ts[0], end + 45) - 5;
-      }
-      if (t > ts[ts.length - 1]) continue;
-      if (s[1] !== 'service') return false;
-      let i = 0; while (i < ts.length - 2 && ts[i + 1] <= t) i++;
-      return ds[i + 1] === ds[i] && t >= ts[i] + 2 && t <= ts[i + 1] - 5;
-    }
-    return false;
-  }
-  function updateTiles() {
-    const sp = document.getElementById('spdTile'); if (!sp || typeof state.sel !== 'string' || state.sel[0] !== 'f') return;
-    const [fi, i] = state.sel.slice(1).split(':').map(Number), F = fleets[fi], tr = F && F.trains[i]; if (!tr) return;
-    const st = trainState(F, tr, state.t), kmh = Math.round(Math.abs(st.v || 0) * 3.6), open = doorsOpen(F, tr, state.t);
-    if (sp.textContent !== String(kmh)) sp.textContent = kmh;
-    const dt = document.getElementById('doorTile'), txt = open ? 'PORTE APERTE' : 'PORTE CHIUSE';
-    if (dt.textContent !== txt) { dt.textContent = txt; dt.classList.toggle('open', open); }
-    const dl = document.getElementById('delayTile'); if (!dl) return;
-    const d = trainDelay(F, tr, state.t), mm = s => Math.floor(Math.abs(s) / 60) + ':' + String(Math.round(Math.abs(s)) % 60).padStart(2, '0');
-    const dtx = d == null ? 'FUORI SERVIZIO' : d >= 60 ? 'RITARDO +' + mm(d) : d <= -60 ? 'ANTICIPO −' + mm(d) : 'IN ORARIO';
-    if (dl.textContent !== dtx) { dl.textContent = dtx; dl.classList.toggle('late', d != null && d >= 120); dl.classList.toggle('early', d != null && d <= -180); }
-  }
-  // lateness of a train for its card: the trains of the one engine know it from their last departure
-  function trainDelay(F, tr, t) {
-    if (F.ag && state.engine && tr.agentK != null) { const s = F.ag.state(tr.agentK); if (!s || s.hidden || s.status === 'parked') return null;
-      return s.late != null ? s.late : s.status === 'service' ? 0 : null; }
-    return F.engine ? delayOf(F, tr, t) : null;
-  }
-  function renderTrainCard() {
-    const [fi, i] = state.sel.slice(1).split(':').map(Number), F = fleets[fi], tr = F.trains[i], st = trainState(F, tr, state.t);
-    let body = '', title = st.label;
-    if (st.trip >= 0) { const tp = trips[st.trip]; title = '→ <span class="cap">' + tp.h + '</span>';
-      body = `<ol class="stops">${state.fullTT ? stopList(tp, state.t, trainAt(F, tr)) : stopListShort(tp, state.t, trainAt(F, tr))}</ol>
-        <div class="row"><button id="ttBtn" aria-pressed="${!!state.fullTT}">${state.fullTT ? 'Orario ridotto' : 'Orario completo'}</button></div>`; }
-    // next activity for trains not in service
-    if (st.agent && st.agent.mode !== 'plan') body = st.agent.status === 'service' && st.agent.to != null ? `<p class="sub" style="margin-top:10px">Servizio passeggeri ridotto: ferma in tutte le stazioni fino a <span class="cap">${cap(F.engine.G.names[st.agent.to])}</span>.</p>` : '';
-    else if (st.trip < 0) {
-      const nxt = tr.segs.find(sg => sg[1] === 'service' && sg[3][sg[3].length - 1] > state.t);
-      body = nxt ? `<p class="sub" style="margin-top:10px">Next service: departs ${fmt(nxt[3][1])} towards <span class="cap">${trips[nxt[2]].h}</span></p>`
-                 : `<p class="sub" style="margin-top:10px">No more passenger trips today.</p>`;
-    }
-    const rt = realTrain(F, tr, state.t);
-    const bio = rt ? (rt.missing ? '<p class="warn">No real train left in the fleet for this run: the timetable needs one more train here.</p>' : rt.none ? ''
-      : `<p class="sub" style="margin-top:8px">${(rt.built ? [rt.units, rt.type, rt.built, rt.note] : [rt.units, rt.type, 'costruito ' + rt.year, rt.display, rt.note]).filter(Boolean).join(rt.built ? ' - ' : ' · ')}</p>`) : '';
-    const kindBus = F.bus ? `<p class="sub" style="margin-top:8px">${F.look.cars === 2 ? 'Autosnodato 18 m' : 'Autobus 12 m'}</p>` : '';
-    const tiles = (F.bus ? '' : `<div class="tiles"><div class="tile spd"><b id="spdTile">0</b><span>km/h</span></div><div class="tile door" id="doorTile">PORTE CHIUSE</div><div class="tile delay" id="delayTile">IN ORARIO</div></div>`)
-      + (F.engine && F.line === 'M3' ? `<div class="row"><button class="radiobtn" id="radioOpen">📻 Radio al treno</button></div>` : '');
-    body = tiles + kindBus + bio + arr2Box(F, tr, st) + body + testLoopBox(F, tr, st);
-    card.innerHTML = `<div class="hd"><span class="badge" style="background:${F.look.color};color:${F.look.text}">${F.name}</span>
-      <div><h2>${title}</h2><div class="sub">${F.trips ? 'In service' : (F.bus ? 'Bus ' : 'Treno ') + (rt ? (F.line === 'M4' && !rt.missing ? rt.units : rt.n) : tr.n) + ' · ' + (st.trip >= 0 ? st.label : 'Not in passenger service')}</div></div></div>
-      <div class="row"><button id="followBtn" aria-pressed="${state.follow}">Segui</button><button id="cardClose">Chiudi</button></div>${body}`;
-    card.hidden = false;
-    document.getElementById('followBtn').onclick = () => { state.follow = !state.follow; renderCard(); };
-    document.getElementById('cardClose').onclick = () => { state.sel = null; state.follow = false; renderCard(); };
-    const ttBtn = document.getElementById('ttBtn'); if (ttBtn) ttBtn.onclick = () => { state.fullTT = !state.fullTT; renderCard(); };
-    const rOpen = document.getElementById('radioOpen'); if (rOpen) rOpen.onclick = () => openRadio(F, tr);
-    updateTiles();
-    card.querySelectorAll('[data-loop]').forEach(b => b.onclick = () => { sendToTestLoop(F, tr, b.dataset.loop); renderCard(); });
-    card.querySelectorAll('[data-wash]').forEach(b => b.onclick = () => { const sel = card.querySelector('#washTo'); if (F.dm && tr.agentK != null) F.dm.sendToWash(tr.agentK, sel ? sel.value : null); renderCard(); });
-        card.querySelectorAll('[data-move]').forEach(b => b.onclick = () => { const sel = card.querySelector('#moveTo'); if (F.dm && tr.agentK != null && sel) { if (!F.dm.moveTo(tr.agentK, sel.value)) flashNote('Cambio posto non possibile ora'); } renderCard(); });
-    card.querySelectorAll('[data-arr2]').forEach(b => b.onclick = () => { orderP2(F, tr, +b.dataset.arr2); renderCard(); });
-    const nx = card.querySelector('li.next');
-    if (nx && !card.matches(':hover')) nx.scrollIntoView({ block: 'nearest' });
-  }
-
   // short timetable: last stop, next two, destination; the button shows every stop
   function stopListShort(tr, t, pos) {
     const idx = []; for (let i = 0; i < tr.st.length; i++) if (tr.st[i] >= 0) idx.push(i);
@@ -8299,17 +8330,18 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   const SCR = { W: 136, H: 31, TW: 31, FR: 4, P: 3, cache: new Map() };
   const GAP = { thin: 0 };
   const txtW = (t, size) => [...t].reduce((n, ch) => n + glyph(ch, size || 'small')[0].length + (GAP[size] != null ? GAP[size] : 1), -(GAP[size] != null ? GAP[size] : 1));
+  // a line of text on the dot grid of a platform screen (the M3's and the M2's: one copy)
+  function scrPut(L, grid, W, H) {
+    let x0 = L.right ? L.x - txtW(L.text, L.size) + 1 : L.x;
+    for (const ch of L.text) { const g = glyph(ch, L.size || 'small'), up = L.size === 'big' && g.length > 14 ? g.length - 14 : 0, gap = GAP[L.size] != null ? GAP[L.size] : 1;
+      for (let r = 0; r < g.length; r++) for (let i = 0; i < g[r].length; i++) if (g[r][i] === '1') {
+        const X = x0 + i, Y = L.y + r - up; if (X >= 0 && X < W && Y >= 0 && Y < H) grid[Y * W + X] = L.color; }
+      x0 += g[0].length + gap; }
+  }
   function scrImage(key, lines, clock) {          // lines: [{ text, x, y, color, size, right }]
     if (SCR.cache.has(key)) return SCR.cache.get(key);
     const dots = new Array(SCR.W * SCR.H).fill(null);
-    const put = (L, grid, W, H) => {
-      let x0 = L.right ? L.x - txtW(L.text, L.size) + 1 : L.x;
-      for (const ch of L.text) { const g = glyph(ch, L.size || 'small'), up = L.size === 'big' && g.length > 14 ? g.length - 14 : 0, gap = GAP[L.size] != null ? GAP[L.size] : 1;
-        for (let r = 0; r < g.length; r++) for (let i = 0; i < g[r].length; i++) if (g[r][i] === '1') {
-          const X = x0 + i, Y = L.y + r - up; if (X >= 0 && X < W && Y >= 0 && Y < H) grid[Y * W + X] = L.color; }
-        x0 += g[0].length + gap; }
-    };
-    lines.forEach(L => put(L, dots, SCR.W, SCR.H));
+    lines.forEach(L => scrPut(L, dots, SCR.W, SCR.H));
     const P = SCR.P, FR = SCR.FR, TW = SCR.TW, c = document.createElement('canvas');
     c.width = (2 * FR + TW + SCR.W) * P; c.height = (2 * FR + SCR.H) * P; const x = c.getContext('2d');
     // the case: a thick black frame with a lighter edge
@@ -8322,7 +8354,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     for (let j = 0; j < SCR.H; j++) for (let i = 0; i < SCR.W; i++) dot(sx + (i + 0.5) * P, sy + (j + 0.5) * P, dots[j * SCR.W + i]);
     if (clock) {
       const cw = txtW(clock, 'small'), cg = new Array(TW * SCR.H).fill(null);
-      put({ text: clock, x: Math.floor((TW - cw) / 2), y: Math.round((SCR.H - 7) / 2), color: SCR_A, size: 'small' }, cg, TW, SCR.H);
+      scrPut({ text: clock, x: Math.floor((TW - cw) / 2), y: Math.round((SCR.H - 7) / 2), color: SCR_A, size: 'small' }, cg, TW, SCR.H);
       for (let j = 0; j < SCR.H; j++) for (let i = 0; i < TW; i++) if (cg[j * TW + i]) dot((FR + i + 0.5) * P, sy + (j + 0.5) * P, cg[j * TW + i]);
     }
     const url = c.toDataURL(); if (SCR.cache.size > 200) SCR.cache.clear(); SCR.cache.set(key, url); return url;
@@ -8416,10 +8448,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   function m2ScrImage(key, lines) {     // the M3 screen without its clock
     if (SCR.cache.has(key)) return SCR.cache.get(key);
     const W = SCR.W, H = SCR.H, dots = new Array(W * H).fill(null);
-    lines.forEach(L => { let x0 = L.right ? L.x - txtW(L.text, L.size) + 1 : L.x;
-      for (const ch of L.text) { const g = glyph(ch, L.size || 'small'), up = L.size === 'big' && g.length > 14 ? g.length - 14 : 0, gap = GAP[L.size] != null ? GAP[L.size] : 1;
-        for (let r = 0; r < g.length; r++) for (let i = 0; i < g[r].length; i++) if (g[r][i] === '1') { const X = x0 + i, Y = L.y + r - up; if (X >= 0 && X < W && Y >= 0 && Y < H) dots[Y * W + X] = L.color; }
-        x0 += g[0].length + gap; } });
+    lines.forEach(L => scrPut(L, dots, W, H));
     const P = SCR.P, FR = SCR.FR, c = document.createElement('canvas'); c.width = (2 * FR + W) * P; c.height = (2 * FR + H) * P; const x = c.getContext('2d');
     x.fillStyle = '#2e2e2e'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#0a0a0a'; x.fillRect(P * 0.7, P * 0.7, c.width - P * 1.4, c.height - P * 1.4);
     x.fillStyle = '#171716'; x.fillRect(FR * P, FR * P, W * P, H * P);
@@ -8553,13 +8582,18 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     card.querySelectorAll('[data-lock]').forEach(b => b.onclick = () => run({ what: 'lock', nd: +b.dataset.lock, pos: b.dataset.pos }, () => tx('dct.scambio_bloccato', { scambio: b.dataset.lock })));
     card.querySelectorAll('[data-unlock]').forEach(b => b.onclick = () => run({ what: 'lock', nd: +b.dataset.unlock, pos: null }, () => tx('dct.scambio_sbloccato', { scambio: b.dataset.unlock })));
   }
+  // text into HTML (one copy: there were three, each in its own function)
+  function esc(t) { return String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+  // metres per degree at Milan, and the distance in metres of a point [lat, lon] from a polyline (one copy: it was written
+  // out in platformDiagram and in trainOnPlatform)
+  const KXm = 111320 * Math.cos(45.46 * Math.PI / 180), KYm = 110540;
+  function distToPoly(p, poly) { const kx = KXm, ky = KYm; let best = 1e9; for (let i = 0; i < poly.length - 1; i++) { const a = poly[i], c = poly[i + 1];
+    const ax = a[1] * kx, ay = a[0] * ky, bx = c[1] * kx, by = c[0] * ky, px = p[1] * kx, py = p[0] * ky, dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    const u = L2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0; best = Math.min(best, Math.hypot(px - ax - u * dx, py - ay - u * dy)); } return best; }
   // schematic of the terminal platforms with the train standing on each
   function platformDiagram(F, b, t) {
     const pm = F.platmap; if (!pm || !pm.plats.length || pm.station.toUpperCase() !== b.n.toUpperCase()) return '';
-    const kx = 111320 * Math.cos(45.46 * Math.PI / 180), ky = 110540;
-    const dist = (p, poly) => { let best = 1e9; for (let i = 0; i < poly.length - 1; i++) { const a = poly[i], c = poly[i + 1];
-      const ax = a[1] * kx, ay = a[0] * ky, bx = c[1] * kx, by = c[0] * ky, px = p[1] * kx, py = p[0] * ky, dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
-      const u = L2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0; best = Math.min(best, Math.hypot(px - ax - u * dx, py - ay - u * dy)); } return best; };
+    const kx = KXm, ky = KYm, dist = distToPoly;
     const rows = pm.plats.map(([no, w]) => {
       const tk = ALLTRACKS.find(x => x.line === F.line && x.w === w); let who = '';
       if (tk) F.trains.forEach(tr => {
@@ -8617,10 +8651,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   const P2WAY = 103;
   function trainOnPlatform(F, way, t, except) {
     const pm = F.platmap, tk = ALLTRACKS.find(x => x.line === F.line && x.w === way); if (!pm || !tk) return null;
-    const kx = 111320 * Math.cos(45.46 * Math.PI / 180), ky = 110540;
-    const dist = (p, poly) => { let best = 1e9; for (let i = 0; i < poly.length - 1; i++) { const a = poly[i], c = poly[i + 1];
-      const ax = a[1] * kx, ay = a[0] * ky, bx = c[1] * kx, by = c[0] * ky, px = p[1] * kx, py = p[0] * ky, dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
-      const u = L2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0; best = Math.min(best, Math.hypot(px - ax - u * dx, py - ay - u * dy)); } return best; };
+    const kx = KXm, ky = KYm, dist = distToPoly;
     for (const o of F.trains) {
       if (o === except) continue;
       const st = trainState(F, o, t); if (st.status === 'parked') continue;
@@ -8826,11 +8857,11 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     const lamp = (i, j, lit) => { for (let b = 0; b < 3; b++) for (let a = 0; a < 3; a++) px(x0 + i + a, y0 + j + b, lit ? '#ffffff' : '#3a3a3a'); };
     lamp(1, 1, on === 'via'); lamp(1, 5, true); lamp(5, 5, on !== 'via'); }
   // the marmotta on its own (type marm: in the depots), on the ground
-  function kitMarm(on) { const [c, x, px] = kitCanvas(9, 10); kitMarmotta(px, 0, 0, on); return c; }
+  function kitMarm(on) { const [c, , px] = kitCanvas(9, 10); kitMarmotta(px, 0, 0, on); return c; }
   // a rallentamento (Giovanni's photos of 5 Nov 2026): a yellow square with a black border, a small white square on it with the
   // speed, two small white marks at the sides, on a plain pole
   function kitRall(kmh, mount) { const t = String(kmh == null ? '' : kmh).replace(/\D/g, '').slice(0, 3), PW = Math.max(7, t.length * 4 + 1), W = Math.max(15, PW + 6),
-      POLE = KPOLE[mount] != null ? KPOLE[mount] : 16, [c, x, px] = kitCanvas(W, W + POLE + (POLE ? 1 : 0));
+      POLE = KPOLE[mount] != null ? KPOLE[mount] : 16, [c, , px] = kitCanvas(W, W + POLE + (POLE ? 1 : 0));
     for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) px(i, j, j === 0 || j === W - 1 || i === 0 || i === W - 1 ? '#0c0c0c' : '#f2c200');
     const p0 = Math.floor((W - PW) / 2); for (let j = 2; j < 9; j++) for (let i = p0; i < p0 + PW; i++) px(i, j, '#ffffff');
     const x0 = Math.floor((W - (t.length * 4 - 1)) / 2);
@@ -8865,7 +8896,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
       if (MAN) kitMarmotta(px, 1, y + 1, o.marOn);                      // on the wall, under the signal
       return c;
     }
-    const n = o.vele === 1 ? 1 : 2, VH = 12, POLE = kitPoleLen(o, 16), H = n * VH + (P ? 8 : 0) + (o.dirind ? 10 : 0) + VM + MAN + POLE + (POLE ? 1 : 0), [c, x, px0] = kitCanvas(11 + 2 * DX, H),
+    const n = o.vele === 1 ? 1 : 2, VH = 12, POLE = kitPoleLen(o, 16), H = n * VH + (P ? 8 : 0) + (o.dirind ? 10 : 0) + VM + MAN + POLE + (POLE ? 1 : 0), [c, , px0] = kitCanvas(11 + 2 * DX, H),
       px = (i, j, col) => px0(i + DX, j, col);
     const top = lit.includes('V') ? 'V' : lit.includes('Y') && !lit.includes('R') ? 'Y' : 'R', below = lit.includes('R') && lit.includes('Y') ? 'Y' : null;
     let y = 0;
@@ -8882,7 +8913,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   }
   // the low shunting signal of the M2 (Giovanni's photo, 5 Nov 2026): small, round, on a short post, red on top and yellow
   // below; red = stop, red + yellow = proceed with the shunting movement. Only round (no illegale form)
-  function kitShunt(go, mount) { const POST = mount === 'alto' ? 16 : mount === 'parete' ? 0 : 3, [c, x, px] = kitCanvas(9, 13 + POST + (POST ? 1 : 0));
+  function kitShunt(go, mount) { const POST = mount === 'alto' ? 16 : mount === 'parete' ? 0 : 3, [c, , px] = kitCanvas(9, 13 + POST + (POST ? 1 : 0));
     kitShuntHead(px, 0, 0, go);
     for (let j = 13; j < 13 + POST; j++) { px(3, j, '#4f5559'); px(4, j, '#6c7378'); px(5, j, '#4f5559'); }
     if (POST) for (let i = 2; i < 7; i++) px(i, 13 + POST, '#3c4144');
@@ -8892,7 +8923,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   const KDIG = { 0: ['111', '101', '101', '101', '111'], 1: ['010', '110', '010', '010', '111'], 2: ['111', '001', '111', '100', '111'], 3: ['111', '001', '111', '001', '111'],
     4: ['101', '101', '111', '001', '001'], 5: ['111', '100', '111', '001', '111'], 6: ['111', '100', '111', '101', '111'], 7: ['111', '001', '010', '010', '010'],
     8: ['111', '101', '111', '101', '111'], 9: ['111', '101', '111', '001', '111'] };
-  function kitSpeedInd(kmh) { const t = String(kmh == null ? '' : kmh).replace(/\D/g, '').slice(0, 3), W = Math.max(11, t.length * 4 + 3), [c, x, px] = kitCanvas(W, 13);
+  function kitSpeedInd(kmh) { const t = String(kmh == null ? '' : kmh).replace(/\D/g, '').slice(0, 3), W = Math.max(11, t.length * 4 + 3), [c, , px] = kitCanvas(W, 13);
     for (let j = 0; j < 9; j++) for (let i = 0; i < W; i++) { const e = j === 0 || j === 8 || i === 0 || i === W - 1; px(i, j, e ? '#5a6064' : '#050505'); }
     const x0 = Math.floor((W - (t.length * 4 - 1)) / 2);
     [...t].forEach((d, n) => KDIG[d].forEach((row, r) => [...row].forEach((ch, i) => { if (ch === '1') px(x0 + n * 4 + i, 2 + r, '#ffffff'); })));
@@ -8914,7 +8945,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   const KITMAX = 64, kitLow = sg => sg.type === 'shunt' || sg.type === 'marm';
   const kitScale = (k, sg) => (Math.min(1, KITMAX / k.h) * (kitLow(sg) ? .7 : 1)).toFixed(3);
   // at 19 and over (where it was placed) 15% bigger than by its track (Giovanni 6 Nov: "un 15% più grandi al massimo"): up to KITMAX_FULL
-  const KITBIG = 1.15, KITMAX_FULL = KITMAX * KITBIG, kitScaleFull = (k, sg) => (kitScale(k, sg) * KITBIG).toFixed(3);
+  const KITBIG = 1.15, kitScaleFull = (k, sg) => (kitScale(k, sg) * KITBIG).toFixed(3);
   // the signal by its track (levels 18 and 15-17): the marker is its point on the track, the drawing --kd pixels to its side
   const kitIcon = (sg, current, movable) => { const k = kitHead(sg), b = kitSide(sg) * Math.PI / 180, ux = Math.sin(b), uy = -Math.cos(b), t = 't-' + sg.type + (sg.legal === false ? ' ill' : '');
     return L.divIcon({ className: '', iconSize: [0, 0], html: `<div class="ksw at-track${kitLow(sg) ? ' low' : ''}${movable ? ' mvw' : ''}${current ? ' cur' : ''}" style="--ux:${ux.toFixed(3)};--uy:${uy.toFixed(3)};--a:${(Math.atan2(uy, ux) * 180 / Math.PI).toFixed(1)}deg;--w:${k.w};--h:${k.h};--s:${kitScale(k, sg)};--r:${sg.heading || 0}deg"><i class="klead"></i><div class="kpos"><i class="ksimp ${t}"></i><div class="kturn"><img alt="" src="${k.u}"></div></div></div>` }); };
@@ -8991,7 +9022,6 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     if (!card.hidden && card.dataset.dep === dep && card.querySelector('.deptab')) return;
     card.dataset.dep = dep;
     const cfg = {}; ((I.depositi || {})[dep] || []).forEach(b => { cfg[b.n] = b; });
-    const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;');
     const posti = T.reduce((a, d) => a + d.posti.length, 0), byUse = {};
     T.forEach(d => { const u = /officina/.test(d.uso) ? 'officina' : /lavaggio/.test(d.uso) ? 'lavaggio' : /^ex /.test(d.uso) ? 'non usati' : 'ricovero'; byUse[u] = (byUse[u] || 0) + d.posti.length; });
     const rows = T.map(d => { const c = cfg[d.n] || {}, nota = c.nota || '';
@@ -9156,7 +9186,6 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   let cutMode = false;
   document.getElementById('cutBtn').onclick = () => { cutMode = !cutMode; document.getElementById('cutBtn').setAttribute('aria-pressed', cutMode);
     spdPick.textContent = cutMode ? 'Cut mode: click where the limit changes' : 'Click a track piece'; };
-  const KXm = 111320 * Math.cos(45.46 * Math.PI / 180), KYm = 110540;
   const segLen = (a, b) => Math.hypot((b[1] - a[1]) * KXm, (b[0] - a[0]) * KYm);
   function slicePoly(P, from, to) {       // part of a polyline between two distances (metres) from its start
     const out = []; let acc = 0;
@@ -9479,7 +9508,6 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   // of the file is copied into this browser's edits with its id; the export (Copy all) carries it, and the deleted ids (sigdel)
   let mvSel = null;
   const mvSigs = () => { ED.signals.forEach(x => { if (SIGKIT[x.line] && !x.id) { x.id = newSigId(x.line); persist(); } }); return lineSigs(LINE).filter(sg => SIGKIT[sg.line]); };
-  const mvFindSig = id => mvSigs().find(sg => (sg.id || '') === id);
   const mvLocal = sg => { let x = ED.signals.find(y => y === sg || (y.id && y.id === sg.id)); if (!x) { x = JSON.parse(JSON.stringify(sg)); ED.signals.push(x); } return x; };
   const mvKit = isKit;
   const mvNameOk = sg => !sg.name || (sg.type === 'shunt' || sg.type === 'marm' ? /^S \d+$/ : /^(S\d+|POSTO \d+|B\d+)[ab]?$/).test(sg.name);
@@ -9726,7 +9754,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     F.trains.forEach(tr => { if (!tr.segs0) { tr.segs0 = JSON.parse(JSON.stringify(tr.segs)); tr.alts0 = tr.alts && JSON.parse(JSON.stringify(tr.alts)); tr.arr20 = tr.arr2 && JSON.parse(JSON.stringify(tr.arr2)); tr.calts0 = tr.calts && JSON.parse(JSON.stringify(tr.calts)); tr.carr10 = tr.carr1 && JSON.parse(JSON.stringify(tr.carr1)); } });
     F.trains.forEach((tr, k) => { tr.agentK = k; });
     F.ag = MTLAgents.create({ G, ops: E_.ops, reverse: E_.rev, half: E_.half, prof: E_.prof, pathEdges: E_.pathEdges, netEdges: E_.net.edges,
-      planOf: k => F.trains[k].segs, count: F.trains.length, depotPark: k => !F.dm ? null : (F.ag && F.ag.S.faults && F.ag.S.faults.list.some(f => f.k === k && f.maint)) ? F.dm.officinaPark(k) : F.dm.rimessaPark(k), tempi: (E_.net.rules || {}).tempi, sdTails: E_.net.sd_tail_edges, depotIn: Object.values(F.depotPaths || {}).map(P => [P.in, P.in_stop]), sdTailSig: Object.fromEntries(((E_.net.schema_depot || {}).signals || []).filter(x => (E_.net.sd_tail_edges || []).includes(x.e)).map(x => [x.e, x.n])), badoni: F.test && F.test.badoni, stopsOf: stopsOfF(F), zones: MTLEngine.platformZones(G), sigpos: E_.net.sigpos, sigall: E_.net.sigall, itineraries: E_.net.itineraries, variants: E_.net.variants, closureTurns: E_.net.closure_turns, closureOneTrack: E_.net.closure_one_track, navette: E_.net.navette, revPaths: E_.net.rev_paths, faults: E_.net.faults, closures: E_.net.closures, radio: E_.net.radio, weekday: () => dayPick, unitOf: ((duties, stock) => (k, t) => { const ds = duties[k] || []; const d = ds.find(x => x[0] <= t && t <= x[1]) || ds.filter(x => x[1] < t).pop() || ds.find(x => x[0] > t); return d && d[2] >= 0 ? stock[d[2]] : null; })(F.trains.map(tr => tr.duties), F.stock || []), hasSocimi: (F.stock || []).some(u => /socimi/i.test(u.type || '')), kindOf: ((duties, stock) => (k, t) => { const ds = duties[k] || []; const d = ds.find(x => x[0] <= t && t <= x[1]) || ds.filter(x => x[1] < t).pop() || ds.find(x => x[0] > t);
+      planOf: k => F.trains[k].segs, count: F.trains.length, depotPark: k => !F.dm ? null : (F.ag && F.ag.S.faults && F.ag.S.faults.list.some(f => f.k === k && f.maint)) ? F.dm.officinaPark(k) : F.dm.rimessaPark(k), depotOut: q => { const P = F.depotPaths && F.depotPaths[q], o_ = P && Object.values(P.out)[0]; return o_ ? { pid: o_.pid, start: o_.start, end: o_.plat } : null; }, tempi: (E_.net.rules || {}).tempi, ricoveri: (E_.net.rules || {}).ricoveri, parallele: (E_.net.rules || {}).tratte_parallele, sdTails: E_.net.sd_tail_edges, depotIn: Object.values(F.depotPaths || {}).map(P => [P.in, P.in_stop]), sdTailSig: Object.fromEntries(((E_.net.schema_depot || {}).signals || []).filter(x => (E_.net.sd_tail_edges || []).includes(x.e)).map(x => [x.e, x.n])), badoni: F.test && F.test.badoni, stopsOf: stopsOfF(F), zones: MTLEngine.platformZones(G), sigpos: E_.net.sigpos, sigall: E_.net.sigall, itineraries: E_.net.itineraries, variants: E_.net.variants, closureTurns: E_.net.closure_turns, closureOneTrack: E_.net.closure_one_track, navette: E_.net.navette, revPaths: E_.net.rev_paths, faults: E_.net.faults, closures: E_.net.closures, radio: E_.net.radio, weekday: () => dayPick, unitOf: ((duties, stock) => (k, t) => { const ds = duties[k] || []; const d = ds.find(x => x[0] <= t && t <= x[1]) || ds.filter(x => x[1] < t).pop() || ds.find(x => x[0] > t); return d && d[2] >= 0 ? stock[d[2]] : null; })(F.trains.map(tr => tr.duties), F.stock || []), hasSocimi: (F.stock || []).some(u => /socimi/i.test(u.type || '')), kindOf: ((duties, stock) => (k, t) => { const ds = duties[k] || []; const d = ds.find(x => x[0] <= t && t <= x[1]) || ds.filter(x => x[1] < t).pop() || ds.find(x => x[0] > t);
       const u = d && d[2] >= 0 ? stock[d[2]] : null; return u && /meneghino|hitachi/i.test(u.type || '') ? 'meneghino' : 'serie8000'; })(F.trains.map(tr => tr.duties), F.stock || []), routeRules: E_.net.route_rules, interlocking: E_.net.interlocking,
       dwell: F.trains.map(tr => tr.env && tr.env.dwell), extra: (k, key) => (F.trains[k].env && F.trains[k].env.extra && F.trains[k].env.extra[key]) || 0,
       depotMoved: (k, q) => { if (F.dm) F.dm.moved(k, q); },
@@ -9787,7 +9815,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   // its own Mappa button goes back)
   const setView = (v, which) => { if (which) SIN_WHICH = which; viewSw.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === v))); planEl.hidden = v !== 'sin'; if (v === 'sin') { planEl.innerHTML = ''; drawDepotPlan(); } };
   viewSw.querySelectorAll('button').forEach(b => b.onclick = () => setView(b.dataset.view));
-  function openDepotPlan() { PIANO_PH = false; setView('sin', 'dep'); }
+  function openDepotPlan() { setView('sin', 'dep'); }
   // ---- the two sinottici (Giovanni 9 Nov 2026): the depot (data/schema_deposito_m3.json, from #A04 and #A05 on, his
   // shape with the real bends of the track: tools/sinottico.py deposito) and the line (data/sinottico_linea_m3.json, a
   // first drawing made by tools/sinottico.py linea, to shape here). Our blue behind; the track grey; a route set for a
@@ -9824,7 +9852,6 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   function schEditOff() { if (SCH_EDIT && SCH_EDIT.on) setSchEdit(false); }
   function setSchEdit(on) { SCH_EDIT.on = on; document.body.classList.toggle('schedit', on); const b = document.getElementById('schEdit'); if (b) b.setAttribute('aria-pressed', String(on)); if (on) setView('sin'); else drawDepotPlan(); }
   const SWMEM = {};                       // the last position seen of each depot switch: the pair of track pieces a train went over
-  const octi = (p, q) => { const dx = q[0] - p[0], dy = q[1] - p[1]; return Math.abs(dx) >= Math.abs(dy) ? [p, [q[0] - Math.sign(dx) * Math.abs(dy), p[1]], q] : [p, q]; };
   const alongPts = (pts, f) => { const L = []; let tot = 0; for (let i = 1; i < pts.length; i++) { L.push(Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])); tot += L[i - 1]; }
     let x = f * tot; for (let i = 1; i < pts.length; i++) { if (x <= L[i - 1] || i === pts.length - 1) { const u = L[i - 1] ? Math.min(1, x / L[i - 1]) : 0; return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * u, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * u]; } x -= L[i - 1]; } return pts[0]; };
   // the part of a polyline from f0 to f1 (0-1 of its length)
@@ -9943,9 +9970,8 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     const stops = (ei, f, dir, ill) => { const k = ei + ':' + Math.round(f * 1000) / 1000; return !!((stopD[k] || new Set()).has(dir) || (ill && (stopI[k] || new Set()).has(dir))); };
     return (SCH.__sec = { n: SCH.edges.length, pieces, byEdge, entry, stops, swJ });
   }
-  var PIANO_PH = false;          // (opened as Piano linea: the Deposito tab shows the placeholder)
   var SIN_GO = null;            // (the signals at via libera now, by number: the sections behind them are white)
-  var SIN_ILL = false;          // (the illegal signals: hidden unless asked for; Giovanni 9 Nov 2026)
+  var SIN_ILL = true;           // (the illegal signals: shown, the player may hide them; Giovanni 21 Nov 2026, before hidden unless asked for)
   var SIN_NAMES = false;        // (the names of the tracks and the numbers of the pieces, big: Giovanni 16 Nov 2026)
   var SIN_TEST = false;         // (TEST LUCI: every lamp of the board lit, as the lamp test of the real one; Giovanni 18 Nov 2026)
   var SIN_NUM = false;          // (the signal numbers on the sinottico: off by default, they crowded it; Giovanni 3 Nov 2026)
@@ -10034,13 +10060,20 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     const DSU = {}, dfind = x => DSU[x] == null || DSU[x] === x ? x : (DSU[x] = dfind(DSU[x])), G = x => dfind(x);
     for (const [a_, b_, n_, ea, eb] of SEC.swJ || []) { const sp = pos[n_]; if (!sp || (sp.includes(ea) && sp.includes(eb))) { const ra = dfind(a_), rb = dfind(b_); if (ra !== rb) DSU[ra] = rb; } }
     const TALP = new Set((SCH.signals || []).filter(sg => (x => x && x.sg && x.sg.talpa)(sigOf(sg))).map(sg => sg.e));
+    // (the short piece between the two talpe of a rimessa track: off for the trains standing in their place, so the board
+    // shows where one train ends and the next begins; red only for a train moving over it, white for an itinerary;
+    // Giovanni 21 Nov 2026, "la minuscola sezione ... deve essere vuota spenta a meno di un itinerario")
+    const AGP = {}; F.ag.agents().forEach(a => { if (a) AGP[a.k] = a; });
+    const parked = k => { const a = AGP[k]; return !!(a && (a.mode === 'static' || a.status === 'parked') && Math.abs(a.v || 0) < 0.05); };
     SEC.pieces.forEach(([ei, f0, f1, sid]) => {
-      // (the short piece between the two talpe of a rimessa track: a train standing at the end of its half only touches it)
-      const need = TALP.has(ei) && f1 - f0 < 0.08 ? 0.6 * (f1 - f0) : 1e-4;
-      if ((live.occ.get(ei) || []).some(([a, b]) => Math.min(b, f1) - Math.max(a, f0) > need)) occS.add(G(sid));
+      const tiny = TALP.has(ei) && f1 - f0 < 0.08;
+      if ((live.occ.get(ei) || []).some(([a, b, k]) => Math.min(b, f1) - Math.max(a, f0) > 1e-4 && !(tiny && parked(k)))) occS.add(G(sid));
       if ((live.lit.get(ei) || []).some(([a, b]) => b > f0 + 1e-4 && a < f1 - 1e-4)) litS.add(G(sid)); });
     // a signal at via libera: white all the way ahead of it to the next signal, over the switches the way they are set
     const litWalk = (ei, f, dir, ill, way) => {
+      // (the cuts are at the signals rounded to a thousandth: from the signal's own cut, else the section behind it lit and
+      // the walk stopped there; Giovanni 21 Nov 2026, A244 → A350: "le luci non vanno")
+      f = Math.round(f * 1000) / 1000;
       for (let guard = 0; guard < 40; guard++) {
         const l = SEC.byEdge[ei]; if (!l) return;
         const ps = dir > 0 ? l.filter(p => p[2] > f + 1e-4) : l.filter(p => p[1] < f - 1e-4).reverse();
@@ -10068,7 +10101,8 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     // switches have moved; Giovanni 18 Nov 2026, A13 → A44 to binario 2)
     const LPREP = new Set();
     if (SIN_WHICH === 'line') for (const [n, P] of Object.entries(SIN_PREP)) { if (!P.line) continue; const it = (F.engine.net.itineraries || []).find(x => x.id === P.line), sg = (SCH.signals || []).find(x => x.n === +n);
-      if (!it || !sg || !SE.has(sg.e) || (sg.d !== 1 && sg.d !== -1)) continue; LPREP.add(+n); litWalk(sg.e, sg.f, sg.d, false, (it.ways || [])[0]); }
+      // (a movement contromano stops at its illegal end signal, A350)
+      if (!it || !sg || !SE.has(sg.e) || (sg.d !== 1 && sg.d !== -1)) continue; LPREP.add(+n); litWalk(sg.e, sg.f, sg.d, it.sense !== 'legale', (it.ways || [])[0]); }
     for (const sg of SCH.signals || []) { if (!SE.has(sg.e) || (sg.d !== 1 && sg.d !== -1) || LPREP.has(sg.n)) continue; const S_ = sigOf(sg); if (S_ && (S_.asp === 'go' || S_.asp === 'sgo') && !(S_.sg && S_.sg.talpa) && !RTO.has(sg.n)) litWalk(sg.e, sg.f, sg.d, !!S_.illegal); }
     let base = '', over = '', marks = '', X0 = Infinity, Y0 = Infinity, X1 = -Infinity, Y1 = -Infinity;
     const grow = ([x, y]) => { X0 = Math.min(X0, x); Y0 = Math.min(Y0, y); X1 = Math.max(X1, x); Y1 = Math.max(Y1, y); };
@@ -10094,6 +10128,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
       let u = dir(P); if (u[0] < -0.01 || (Math.abs(u[0]) <= 0.01 && u[1] < 0)) { P = [...P].reverse(); u = dir(P); }
       const o = ((P[0][0] * u[0] + P[0][1] * u[1]) % LAMP_P + LAMP_P) % LAMP_P; return [P, o.toFixed(2)]; };
     const plen = P => { let L = 0; for (let i = 1; i < P.length; i++) L += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]); return L; };
+    const SECRUN = [];          // (the level stretches of each section as drawn, before the strips: the platforms take their length)
     for (const ei of SCH.edges) { const e = NE[ei], full = sinFull(N, V, e, ei); if (!full) continue; FULL[ei] = full;
       const [p0, p1] = sinPart(SCH, ei), q0 = fd(ei, p0), q1 = fd(ei, p1); let pts = p0 > 0 || p1 < 1 ? subPts(full, q0, q1) : full;
       // (no more the leg not set cut short at a switch, Giovanni 18 Nov 2026: "le sezioni spaccate ci sono solo dopo i
@@ -10105,6 +10140,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
         let a = (fd(ei, Math.max(f0, p0)) - q0) / ((q1 - q0) || 1), b = (fd(ei, Math.min(f1, p1)) - q0) / ((q1 - q0) || 1);
         if (s0) a += GAP / L; if (s1) b -= GAP / L; if (b - a < 0.5 / L) continue;
         const c = SIN_TEST ? ' lit' : rtCls(ei, f0, f1) || (occS.has(G(sid)) ? ' occ' : litS.has(G(sid)) || litP.has(ei + ':' + f0) ? ' lit' : ''), qs = sSplit(subPts(pts, Math.max(0, a), Math.min(1, b))), d_ = qs.map(q => roundPath(q, SIN_WHICH === 'dep' ? 0 : 1.5)).join('');
+        { const P = subPts(pts, Math.max(0, a), Math.min(1, b)); for (let i = 1; i < P.length; i++) if (Math.abs(P[i][1] - P[i - 1][1]) < 0.5) SECRUN.push({ g: G(sid), y: P[i][1], xa: Math.min(P[i][0], P[i - 1][0]), xb: Math.max(P[i][0], P[i - 1][0]) }); }
         // (as on the ACEI panels, Giovanni 16 Nov 2026: the black bar of the section, and over it its lamps: red dots
         // occupied, yellow dots given to a train)
         base += `<path class="tk${kind}${c}" data-e="${ei}" data-s="${sid}" d="${d_}"/>`;
@@ -10221,13 +10257,25 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     // the stations: their platforms, a frame round each, the number of the track above it
     // (doors on the left, Giovanni 20 Nov 2026: one platform between the two tracks, the island; on the right two, one on
     // the outer side of each track, as before)
+    // (as long as the section of the station, signal to signal: Giovanni 21 Nov 2026, "la banchina falla grossa come tutto il
+    // tratto se quella è la sezione della stazione"; the level stretch of the section under the platform, at most 3 tiles
+    // more on each side, on the platform's strip)
+    const platSpan = pf0 => { const Y = pf0.y, A = Math.min(pf0.x0, pf0.x1), B = Math.max(pf0.x0, pf0.x1), TS_ = (SCH.tile || [28])[0];
+      const on = SECRUN.filter(r => Math.abs(r.y - Y) < 1.5), ov = r => Math.min(r.xb, B) - Math.max(r.xa, A);
+      const best = on.filter(r => ov(r) > 0).sort((u, v) => ov(v) - ov(u))[0]; if (!best) return pf0;
+      let xa = best.xa, xb = best.xb, grew = true; const mine = on.filter(r => r.g === best.g);
+      while (grew) { grew = false; for (const r of mine) { if (r.xa < xa - 1e-6 && r.xb >= xa - 2) { xa = r.xa; grew = true; } if (r.xb > xb + 1e-6 && r.xa <= xb + 2) { xb = r.xb; grew = true; } } }
+      xa = Math.max(xa, A - 3 * TS_); xb = Math.min(xb, B + 3 * TS_);
+      if (ST) { const si = sinSi(ST, (A + B) / 2), lo = si > 0 ? ST.c[si - 1] : -Infinity, hi = si < ST.c.length ? ST.c[si] : Infinity; xa = Math.max(xa, lo + 1); xb = Math.min(xb, hi - 1); }
+      return Object.assign({}, pf0, { x0: Math.min(xa, A), x1: Math.max(xb, B) }); };
+    const PLATS = (SCH.platforms || []).map(platSpan);
     const pKey = x => String(x || '').toUpperCase().replace(/[^A-Z]/g, ''), PL = {}; for (const [k, v] of Object.entries(SCH.porte || {})) PL[pKey(k)] = v;
-    const isl = {}; for (const pf0 of SCH.platforms || []) if (PL[pKey(pf0.st)] === 'sinistra' || (PL[pKey(pf0.st) + 'M'] === 'sinistra')) (isl[pf0.st] = isl[pf0.st] || []).push(pf0);
+    const isl = {}; for (const pf0 of PLATS) if (PL[pKey(pf0.st)] === 'sinistra' || (PL[pKey(pf0.st) + 'M'] === 'sinistra')) (isl[pf0.st] = isl[pf0.st] || []).push(pf0);
     for (const [st, L] of Object.entries(isl)) { if (L.length < 2) { delete isl[st]; continue; }
       const P = L.map(pf0 => { const [x0, y] = T([pf0.x0, pf0.y]); return { x0, x1: x0 + pf0.x1 - pf0.x0, y }; }), xa = Math.min(...P.map(q => q.x0)), xb = Math.max(...P.map(q => q.x1)), ya = Math.min(...P.map(q => q.y)), yb = Math.max(...P.map(q => q.y));
       marks += DK('plat:' + st + ':isola', `<rect class="plat isola" x="${xa}" y="${ya + 6}" width="${Math.max(4, xb - xa)}" height="${Math.max(6, yb - ya - 12)}" rx="2"><title>${st} · banchina centrale (porte a sinistra)</title></rect>` +
         L.map((pf0, j) => `<text class="binno" x="${(P[j].x0 + P[j].x1) / 2}" y="${P[j].y - 7.5}">${({ 1: 'I', 2: 'II' })[pf0.bin] || pf0.bin}</text>`).join('')); grow([xa, ya - 12]); grow([xb, yb + 6]); }
-    for (const pf0 of SCH.platforms || []) { if (isl[pf0.st]) continue; const [x0, y] = T([pf0.x0, pf0.y]), pf = { x0, x1: x0 + pf0.x1 - pf0.x0, y };
+    for (const pf0 of PLATS) { if (isl[pf0.st]) continue; const [x0, y] = T([pf0.x0, pf0.y]), pf = { x0, x1: x0 + pf0.x1 - pf0.x0, y };
       marks += DK('plat:' + pf0.st + ':' + pf0.bin, `<rect class="plat" x="${pf.x0}" y="${pf.y - 5}" width="${Math.max(4, pf.x1 - pf.x0)}" height="10" rx="1.5"><title>${pf0.st} · binario ${pf0.bin}</title></rect>` +
       `<text class="binno" x="${(pf.x0 + pf.x1) / 2}" y="${pf.y - 7.5}">${({ 1: 'I', 2: 'II' })[pf0.bin] || pf0.bin}</text>`); grow([pf.x0, pf.y - 12]); grow([pf.x1, pf.y + 6]); }
     // where the track leaves the line for another (the M2 link): that line's logo
@@ -10260,7 +10308,9 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
       const S_ = sigOf(sg), a = S_ && S_.asp || 'stop', tag = S_ ? S_.tag : '#A' + String(sg.n).padStart(2, '0'), ill = !!(S_ && S_.illegal);
       // (hidden unless asked for, or at via libera: a train on the illegal; or the end of an itinerary from the key pressed
       // now: the player must be able to press it, CEN-5 ends at #A322)
-      if (ill && !SIN_ILL && a !== 'go' && !(SIN_ORIG && (SIN_ORIG.dests || []).includes(sg.n))) return;
+      // (always on, the player may hide them: Giovanni 21 Nov 2026, "gli illegali sono sempre attivi e disattivabili solo dal
+      // giocatore"; the end of an itinerary prepared stays in view anyway)
+      if (ill && !SIN_ILL && a !== 'go' && !(SIN_ORIG && (SIN_ORIG.dests || []).includes(sg.n)) && !Object.values(SIN_PREP).some(P => P && P.to === sg.n)) return;
       const q0 = fd(sg.e, p0), q1 = fd(sg.e, p1), P_ = p0 > 0 || p1 < 1 ? subPts(full, q0, q1) : full, g = x => (fd(sg.e, x) - q0) / ((q1 - q0) || 1);
       const m = T(alongPts(P_, g(sg.f)));
       if (sg.d !== 1 && sg.d !== -1) { marks += `<circle class="sg" data-n="${sg.n}" data-tag="${tag}" cx="${m[0]}" cy="${m[1] - 4.5}" r="2.8" fill="${ASP[a] || '#e5383b'}"><title>${tag}</title></circle>${SIN_NUM ? `<text class="sgn" x="${m[0] + 4}" y="${m[1] - 7}">${sg.n}</text>` : ''}`; return; }
@@ -10780,7 +10830,12 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   // (no closure today): from the depot, its own tabella from the first departure from San Donato it can make.
   function recallInfo(F, k) {
     const a = F.ag && F.ag.agents()[k]; if (!a || a.mode !== 'static' || a.hidden || a.broken || a.v > 0.05 || a.status !== 'parked') return null;
-    if (a.inTail === 'brenta') return F.ag.S.cl ? { no: 'la tratta è ancora chiusa, dal tronchetto di Brenta riparte dopo la riapertura' } : { from: 'brenta', hyb: true };
+    // (in a ricovero, the Excel's sheet Ricoveri: out after the reopening, or during the closure too when its station is
+    // open, as its row says; the texts are the row's)
+    if (a.inTail != null) { const R = ((F.engine.net.rules || {}).ricoveri || []).find(r => r.id === a.inTail); if (!R) return null;
+      const nm = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), X = F.engine.G.names.findIndex(n => nm(n).startsWith(nm(R.rientra_a))), P = F.ag.S.parts || [];
+      const can = !F.ag.S.cl || (/stazione/i.test(R.esce_quando || '') && X >= 0 && P.some(p => X >= p[0] && X <= p[1]));
+      return can ? { from: 'ricovero', hyb: true, note: R.richiamo || '' } : { no: R.non_esce || 'il ricovero non ha la via d\'uscita aperta' }; }
     const q = F.depot && F.depot.at[k], hyb = !!(F.ag.S.cl || F.ag.S.reopened != null), last = F.engine.G.names.length - 1;
     const parts = F.ag.S.parts || [[0, last]], open = X => parts.some(p => X >= p[0] && X <= p[1]);
     if (q != null && F.depotPaths && F.depotPaths[q]) return hyb && !open(0) ? { no: 'San Donato è dentro la tratta chiusa' } : { from: 'deposito', q, hyb };
@@ -10793,7 +10848,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     let legs = [];
     if (I.from === 'deposito') { const o = Object.values(F.depotPaths[I.q].out)[0]; legs = [{ pid: o.pid, status: 'from_depot', stops: [], start: o.start, end: o.plat }]; }
     if (!F.ag.event({ kind: 'regola', what: 'recall', k, legs })) return false;
-    if (I.from === 'deposito') { delete F.depot.at[k]; }
+    if (I.from === 'deposito') { (F.depot.leaving = F.depot.leaving || {})[k] = String(F.depot.at[k]); delete F.depot.at[k]; }      // (its place: taken until it is off its track, web/DepotM3.js)
     say('DCT', tx('dct.regola.richiama_subito', { treno: no.n }), 'pc'); say('T' + no.n, tx('regola.ricevuto_richiamo'), 'dr'); return true;
   }
   function regoBox(F, tr) {
@@ -10802,7 +10857,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     if (a.mode === 'shuttle' || a.mode === 'timetable') return `<div class="picker"><div class="label">Regolatore</div><div class="row"><button data-rgo="home">Fai rientrare</button></div><p class="note">Scende i passeggeri alla prossima stazione e rientra in deposito (verso San Donato) o in un tronchetto di Comasina. Poi lo richiami da qui.</p></div>`;
     const I = recallInfo(F, k); if (!I) return '';
     if (I.no) return `<div class="picker"><div class="label">Regolatore</div><p class="note">Non si può richiamare ora: ${I.no}.</p></div>`;
-    return `<div class="picker"><div class="label">Regolatore</div><div class="row"><button data-rgo="recall">Richiama in linea</button></div><p class="note">${I.from === 'brenta' ? 'Esce dal tronchetto di Brenta (BRE-1) alla banchina di Brenta, binario 1, e riprende il servizio verso San Donato.' : I.hyb ? (I.from === 'deposito' ? 'Esce dal deposito a San Donato e riprende il servizio della sua parte di linea.' : 'Esce dal tronchetto e riprende il servizio della sua parte di linea.') : 'Esce dal deposito per la prima partenza da San Donato della sua tabella.'}</p></div>`;
+    return `<div class="picker"><div class="label">Regolatore</div><div class="row"><button data-rgo="recall">Richiama in linea</button></div><p class="note">${I.from === 'ricovero' ? esc(I.note) : I.hyb ? (I.from === 'deposito' ? 'Esce dal deposito a San Donato e riprende il servizio della sua parte di linea.' : 'Esce dal tronchetto e riprende il servizio della sua parte di linea.') : 'Esce dal deposito per la prima partenza da San Donato della sua tabella.'}</p></div>`;
   }
   // ---- the reserve at Comasina (B-016, Giovanni 4 Nov 2026): Saturday and Sunday it stands in position 3 of a tail. The DCT
   // can send it out for a tabella left without its train, from a departure from Comasina. Then that evening the trains
@@ -11160,7 +11215,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   // interlocking notes for a signal's tooltip
   function ilBrief(F, si) { const IL = F.ag && F.ag.IL; return IL && si >= 0 && IL.brief ? IL.brief(si) : ''; }
   function ilNote(F, si) {
-    const IL = F.ag && F.ag.IL, net = F.engine.net; if (!IL || si < 0) return '';
+    const IL = F.ag && F.ag.IL; if (!IL || si < 0) return '';
     return IL.describe(si);
   }
   // ---- the board's keys, ACEI style (Giovanni 17 Nov 2026: "stile ACEI direi proprio"; "anche solo creare itinerari
@@ -11225,7 +11280,6 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   // mid: those signals, midAt: the part each one starts, nodes: the switches it goes over
   function sinFind(F, SCH, SEC, sg, dest, sigOf, pids) {
     const G = sinNet(F, SCH), NE = F.engine.net.edges, SIGL = (SCH.signals || []).filter(x => x.d === 1 || x.d === -1);
-    const pieceAt = (ei, f, dir) => (SEC.byEdge[ei] || []).find(p => dir > 0 ? p[1] <= f + 1e-4 && p[2] > f + 1e-4 : p[2] >= f - 1e-4 && p[1] < f - 1e-4);
     // where the itinerary ends on piece ei entered at f going dir, or null
     const endOn = (ei, dir, f, first) => {
       if (dest.kind === 'sig') { const T = dest.sg; if (T.e === ei && T.d === dir && (dir > 0 ? T.f > f + (first ? 1e-4 : -1e-4) : T.f < f - (first ? 1e-4 : -1e-4))) return T.f; return null; }
@@ -11567,7 +11621,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   }
   function buildSignals(F) {
     if (!RT) RT = stretches(F);
-    const half = F.engine.half + 2.5, out = [];
+    const out = [];
     const pidOf = dir => { const xs = RT[dir]; return xs.length ? xs[0].tr.segs[xs[0].si][0] : null; };
     const KXs = Math.cos(45.46 * Math.PI / 180);
     // which side is "outside": away from the nearest point of the other track (+1 right of travel, -1 left)
@@ -11800,7 +11854,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
   const fxSaid = new Set();
   function fxFeed(F) {
     if (!F || !F.ag || !F.ag.FX) return;
-    const G = F.engine.G, no = k => { if (k == null || !F.trains[k]) return ''; const r = realTrain(F, F.trains[k], state.t); return r && r.n ? r.n : k + 1; };
+    const no = k => { if (k == null || !F.trains[k]) return ''; const r = realTrain(F, F.trains[k], state.t); return r && r.n ? r.n : k + 1; };
     for (const m of F.ag.FX.feed()) {
       const key = m.t + ':' + m.id + ':' + m.text; if (fxSaid.has(key)) continue; fxSaid.add(key);
       const txt = m.text.replace(/\{T\}/g, no(m.k)).replace(/\{R\}/g, no(m.r));
@@ -12005,7 +12059,6 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     const TC = [];                   // the single conversations of the radio: { k, fresh }
     const EVAC = new Map();          // the evacuations ordered by the DCT: agent k -> game time (Emergenza, point 6)
     const RW = { tab: 'radio', cur: { radio: 'g:Tutti i treni', tel: 'g:Tutte le stazioni' }, adding: null };
-    const esc = x => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const capS = x => cap(String(x || '').toLowerCase());
     const F3 = () => { const F = m3eng(); return F && F.ag ? F : null; };
     const tno = (F, k) => { const r = realTrain(F, F.trains[k], state.t); return r && r.n ? r.n : k + 1; };
@@ -12041,7 +12094,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     document.addEventListener('click', e => {
       if (!e.target.closest('.pcgearw')) { $('pcGmenu').hidden = true; $('pcGear').setAttribute('aria-expanded', 'false'); }
       if (!e.target.closest('.pcclock')) { $('pcDays').hidden = true; $('pcDay').setAttribute('aria-expanded', 'false'); } });
-    function setPiano(on) { if (on) { PIANO_PH = true; setView('sin', 'line'); } else setView('map'); railMark('schema', on); $('pcPiano').setAttribute('aria-pressed', String(on)); }
+    function setPiano(on) { if (on) setView('sin', 'line'); else setView('map'); railMark('schema', on); $('pcPiano').setAttribute('aria-pressed', String(on)); }
     $('pcPiano').onclick = () => setPiano(planEl.hidden);
 
     // ---------- the rail and the layout ----------
@@ -12160,7 +12213,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
         if (a && !a.hidden && pcF(F, 'power')) h += `<span class="lbl">Treno senza tensione${EVAC.has(k) ? ': evacuazione ordinata alle ' + fmt(EVAC.get(k)) : WAITOK.has(k) ? ': attende la fine dell’operazione (dalle ' + fmt(WAITOK.get(k)) + ')' : ''}</span>` + (EVAC.has(k) ? '' : `<button data-ev="1">Evacua il treno</button>${WAITOK.has(k) ? '' : '<button data-ev="0">Attendi la fine dell’operazione</button>'}<span class="prop">Attendi: ordine segnaposto, senza frase (va nel foglio Radio)</span>`); }
       if (ex.dataset.h === h) return; ex.dataset.h = h; ex.innerHTML = h; ex.hidden = !h;
       ex.querySelectorAll('[data-fxid]').forEach(b => b.onclick = () => { fxAnswer(F, +b.dataset.fxid, b.dataset.fxa); drawRadio(); });
-      ex.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => { const k = +cur.slice(2), no = tno(F, k);
+      ex.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => { const k = +cur.slice(2);
         if (b.dataset.ev === '1') { EVAC.set(k, F.ag.S.t); say('DCT', tx('energia.evacuate'), 'pc'); }
         else WAITOK.set(k, F.ag.S.t);          // (no phrase yet for "wait": a row to add to the foglio Radio)
         drawRadio(); });
@@ -12410,7 +12463,7 @@ window.MTL_CAPS = {"M3": ["radio_telefono", "segnali_itinerari", "chiusure", "gu
     layout(); setTimeout(layout, 300); dayLabel(); status();
     window.mtlPC = { openWin, closeWin, setTools, setPiano, groupLog: GLOG, evac: EVAC, tab: t => { RW.tab = t; drawRadio(true); }, cur: () => RW.cur, waiting, status: () => $('pcStatus').innerHTML };
   })();
-  window.mtl = { map, state, fleets, setView, trainState: (F, tr, t) => trainState(F, tr, t), rego: { comReserves: F => comReserves(F), insertComReserve: (F, k, m) => insertComReserve(F, k, m), withdraw: (F, k) => withdraw(F, k), uncovered: (F, m) => uncovered(F, m), runsOf: (F, m) => runsOf(F, m) }, renderCard, realTrain, openStationRadio: (...a) => MR.openStationRadio(...a), phone: { conv: X => MR.phoneConv(X), pending: () => MR.phonePending() }, osOpen: (...a) => osOpen(...a), osHours: F => osHoursOf(F), scrPage, trainFront, tachoSVG, sigsState: () => SIGS && SIGS.map(x => [x.tag, x.a, x.pid, x.d, x.stype, !!x.illegal]), trainState, trainOnPlatform, relive, reliveFleet, tailBusy, applyAlt, tailChain, dcoTick, dcoCalls, openRadio, lastRuns };
+  window.mtl = { map, state, fleets, setView, rego: { comReserves: F => comReserves(F), insertComReserve: (F, k, m) => insertComReserve(F, k, m), withdraw: (F, k) => withdraw(F, k), uncovered: (F, m) => uncovered(F, m), runsOf: (F, m) => runsOf(F, m) }, renderCard, realTrain, openStationRadio: (...a) => MR.openStationRadio(...a), phone: { conv: X => MR.phoneConv(X), pending: () => MR.phonePending() }, osOpen: (...a) => osOpen(...a), osHours: F => osHoursOf(F), scrPage, trainFront, tachoSVG, sigsState: () => SIGS && SIGS.map(x => [x.tag, x.a, x.pid, x.d, x.stype, !!x.illegal]), trainState, trainOnPlatform, relive, reliveFleet, tailBusy, applyAlt, tailChain, dcoTick, dcoCalls, openRadio, lastRuns };
   requestAnimationFrame(frame);
 })();
 </script>

@@ -32,9 +32,9 @@
    "Regola già in uso (Giovanni)"
   ],
   "Fermo al rosso: dopo quanto il macchinista chiama il PC": [
-   60,
-   120,
-   "Giovanni, 30/10/2026"
+   30,
+   30,
+   "Giovanni 14/12/2026: 30 s dopo l'arresto (M3 e M1; il collega, 1/11/2026), come nel codice. Era 60-120 s (30/10/2026)"
   ],
   "Ritardo di apertura del segnale (la chiusura è istantanea)": [
    2,
@@ -57,9 +57,9 @@
    "Giovanni 31/10/2026: stima, da verificare"
   ],
   "Marcia a vista (km/h, non secondi)": [
-   5,
-   5,
-   "Giovanni 31/10/2026: stima, da verificare"
+   15,
+   15,
+   "Giovanni 14/12/2026: 15 km/h (sulla carta 30, di fatto 15 senza escludere i dispositivi di sicurezza: il collega, 1/11/2026); come operations_m3.json marcia_a_vista_kmh. Era 5, stima del 31/10/2026"
   ],
   "Accostamento al treno da agganciare (km/h, non secondi)": [
    2,
@@ -3048,9 +3048,9 @@
    "Situazione": "servizio normale",
    "Dove (gruppo o semafori)": "A06, A07, A08",
    "Se... (chi chiede cosa)": "Un treno arriva dal deposito ed è fermo ad A06",
-   "Allora... (decisione)": "Se è in orario e non in anticpo ha la precedenza rispetto ai treni sui tronchetti per entrare sul binario 1",
+   "Allora... (decisione)": "Se è in orario e non in anticpo ha la precedenza rispetto ai treni sui tronchetti per entrare sul binario 3",
    "Perché": "Per non bloccare uscita dal deposito",
-   "Note": null
+   "Note": "Giovanni 14/12/2026: vale in servizio normale (\"ad inizio giornata per favorire i treni in uscita\"); dopo una riapertura vale la 29. Nel gioco dal 14/12/2026 (web/agents.js, depotFirst). 15/12/2026: binario 3 (era scritto binario 1), Giovanni."
   },
   {
    "N.": 9,
@@ -3201,18 +3201,18 @@
    "Situazione": "soccorso",
    "Dove (gruppo o semafori)": "tratta del treno guasto (qualsiasi)",
    "Se... (chi chiede cosa)": "un treno è guasto, non può più muoversi e il PC dà il dispaccio di soccorso",
-   "Allora... (decisione)": "ECCEZIONE: il trattorino (comandato a mano) parte dal deposito, davanti ad A101, e può entrare nella sezione occupata dal treno guasto. Il segnale resta rosso: passa solo con l'autorizzazione via radio del PC, max 25 km/h, in marcia a vista (5 km/h) vicino al treno, accostamento a 2 km/h (valori nel foglio Tempi). La sezione resta bloccata per tutti gli altri treni. Dopo l'aggancio trattorino + treno sono un treno solo e vanno dove dice il PC (deposito o tronchetto più vicino) con itinerari normali",
+   "Allora... (decisione)": "ECCEZIONE: il trattorino (comandato a mano) parte dal deposito, davanti ad A101, e può entrare nella sezione occupata dal treno guasto. Il segnale resta rosso: passa solo con l'autorizzazione via radio del PC, max 25 km/h, in marcia a vista vicino al treno (15 km/h in linea, 5 km/h in deposito), accostamento a 2 km/h (valori nel foglio Tempi). La sezione resta bloccata per tutti gli altri treni. Dopo l'aggancio trattorino + treno sono un treno solo e vanno dove dice il PC (deposito o tronchetto più vicino) con itinerari normali",
    "Perché": "l'unico caso in cui due mezzi stanno nella stessa sezione",
-   "Note": "per dopo (procedure di soccorso). Per l'interlocking adesso conta solo: quali tratte può autorizzare il PC, proteggendo sempre gli altri treni"
+   "Note": "per dopo (procedure di soccorso). Per l'interlocking adesso conta solo: quali tratte può autorizzare il PC, proteggendo sempre gli altri treni | Giovanni 14/12/2026: marcia a vista 15 km/h, in deposito 5 km/h."
   },
   {
    "N.": 26,
    "Situazione": "soccorso",
    "Dove (gruppo o semafori)": "tratta del treno guasto (qualsiasi)",
    "Se... (chi chiede cosa)": "un treno è guasto e non può muoversi; il treno che lo segue può soccorrerlo (soluzione più usata)",
-   "Allora... (decisione)": "ECCEZIONE. Se il treno guasto può ancora muoversi va alla stazione successiva e fa scendere i passeggeri. Se è fermo in galleria e non può ripartire: i passeggeri scendono in galleria, la linea viene disalimentata e la sezione bloccata. Il treno dietro si ferma alla stazione e fa scendere tutti, poi va in soccorso (autorizzazione radio del PC, marcia a vista 5 km/h, accostamento molto basso 2 km/h), aggancia e spinge il treno guasto fino al capolinea (Comasina: nei tronchetti) o al deposito. Se finiscono a Comasina, prima della fine della serata si fa un invio a vuoto con i due treni verso il deposito per liberare i tronchetti",
+   "Allora... (decisione)": "ECCEZIONE. Se il treno guasto può ancora muoversi va alla stazione successiva e fa scendere i passeggeri. Se è fermo in galleria e non può ripartire: i passeggeri scendono in galleria, la linea viene disalimentata e la sezione bloccata. Il treno dietro si ferma alla stazione e fa scendere tutti, poi va in soccorso (autorizzazione radio del PC, marcia a vista 15 km/h, accostamento molto basso 2 km/h), aggancia e spinge il treno guasto fino al capolinea (Comasina: nei tronchetti) o al deposito. Se finiscono a Comasina, i due treni vanno a Rogoredo (ROD) il prima possibile, senza aspettare la sera: i tronchetti servono per manovre e ricoveri (in M3 non ci sono invii lungo la linea)",
    "Perché": "più pratico del trattorino: il treno è già lì",
-   "Note": "per dopo (procedure di soccorso). Per l'interlocking adesso conta solo: quali tratte può autorizzare il PC, proteggendo sempre gli altri treni"
+   "Note": "per dopo (procedure di soccorso). Per l'interlocking adesso conta solo: quali tratte può autorizzare il PC, proteggendo sempre gli altri treni | Giovanni 14/12/2026: marcia a vista 15 km/h; treno guasto a Comasina subito a ROD, niente invio serale."
   },
   {
    "N.": 27,
@@ -3228,9 +3228,18 @@
    "Situazione": "sempre",
    "Dove (gruppo o semafori)": "tronchetti, rimesse e gallerie di collegamento",
    "Se... (chi chiede cosa)": "un treno deve essere messo da parte",
-   "Allora... (decisione)": "capienza: Comasina 3 posizioni per tronchetto; Brenta tronchetto (225 m) 1 treno; Repubblica binario di rimessa (225 m, l'altra galleria verso la M2) 2 treni; raccordo M2 (344 m) 3 treni ma blocca gli invii M2; Centrale A33: 1 treno (la lunghezza OSM di 81 m è probabilmente sbagliata) o il trattorino",
+   "Allora... (decisione)": "capienza: Comasina 3 posizioni per tronchetto; Brenta tronchetto (225 m) 1 treno; Repubblica binario di rimessa (l'altra galleria verso la M2) 1 treno; raccordo M2 uno stazionamento per binario, utile solo quello sul binario verso Caiazzo (collegato al pari e al dispari M3), e blocca gli invii M2; Centrale A33: lungo 102,5 m, nessun treno completo (mezzi di manutenzione)",
    "Perché": "un treno è lungo 105 m; a Comasina ogni posizione è 110 m",
-   "Note": "Brenta: 1 treno (Giovanni)"
+   "Note": "Brenta: 1 treno (Giovanni). 14/12/2026 (Giovanni, dal collega): Centrale A33 102,5 m, niente treni; raccordo e binario di rimessa uno stazionamento per binario. Nel gioco: data/rules_m3.json, capacity."
+  },
+  {
+   "N.": 29,
+   "Situazione": "ripresa dopo una chiusura",
+   "Dove (gruppo o semafori)": "San Donato, A06, A07, A08",
+   "Se... (chi chiede cosa)": "dopo la riapertura (guasto o problema grave) un treno che esce dal deposito è fermo ad A06 e un treno in un tronchetto deve uscire verso la stessa banchina",
+   "Allora... (decisione)": "passa prima il treno del tronchetto; quello del deposito esce nel primo intervallo libero",
+   "Perché": "i tronchetti vanno liberati per i treni che arrivano; il deposito può aspettare",
+   "Note": "Giovanni 14/12/2026: \"nel caso di ripresa dopo un guasto o un problema grave è la A\". PROPOSTA di Claude, da confermare: nella ripresa il treno del deposito lascia il suo posto solo quando la prima corsa libera da San Donato è vicina (il tempo per arrivare in banchina più l'attesa massima in banchina, platform_wait_max_s); prima usciva subito e restava sul binario 3 anche 20 minuti."
   }
  ],
  "chiusure": [
@@ -4187,14 +4196,14 @@
    "Guasto": "Persona sui binari",
    "Come si presenta (cosa vedono macchinista e PC)": "L'agente di stazione avvisa",
    "Cosa fa il macchinista (e quanto ci mette)": "Si ferma",
-   "Cosa fa il PC": "IL pc preme il pulsante rosso che mette tutti i semafori in rosso e avverte tutti i treni sulla tratta chi è nelle vicinanze preme il freno di emergenza. Toglie tensione alla tratta, ferma i treni",
+   "Cosa fa il PC": "Il PC preme il pulsante rosso che mette tutti i semafori in rosso e avverte tutti i treni sulla tratta; chi è nelle vicinanze preme il freno di emergenza. Non toglie tensione: la linea è a catenaria, non c'è rischio di folgorazione",
    "Quando diventa soccorso": "-",
-   "Come si risolve / soccorso": "Recupero della persona, poi ridà tensione",
+   "Come si risolve / soccorso": "Recupero della persona, poi via libera",
    "Tempi (min - max)": "10 - 30 min",
    "Quanto spesso / come si attiva": "casuale (radio di stazione)",
    "Volte al giorno (stima)": 0.1,
    "Nel programma oggi": "sì (fase D3)",
-   "Note": "Esito negativo raro: quando arriva l'agente la persona non c'è più (risalita o uscita). Allora il PC ridà tensione e via libera"
+   "Note": "Esito negativo raro: quando arriva l'agente la persona non c'è più (risalita o uscita). Allora il PC dà via libera | Giovanni 14/12/2026 (dal collega): niente tensione tolta."
   },
   {
    "N.": 12,
