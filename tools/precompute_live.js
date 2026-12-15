@@ -16,10 +16,11 @@ console.log(`precedences applied (a train waited for one with a movement of high
 console.log(`movements given on another way (the usual one taken): ${r.rt.other || 0}${r.rt.otherAt ? ' ' + JSON.stringify(r.rt.otherAt) : ''}`);
 console.log(`switches of the line passed: ${r.rt.swPassed || 0} | without a route over the switch: ${r.rt.swViol || 0}${r.rt.swAt ? ' ' + JSON.stringify(r.rt.swAt) : ''}`);
 fs.writeFileSync('itineraries_used.json', JSON.stringify(uses, null, 1));
-// the normal day must use only movements that Giovanni's rules give for the normal service
+// the normal day must use only movements that Giovanni's rules give for the normal service (the straight ones, DR-<n>, have no
+// situation: always, as in web/routes.js; they were all listed here as if they were for other situations)
 const T = {}; (M.net.itineraries || []).forEach(i => { T[i.id] = i; });
 const NORMAL = new Set(['servizio normale', 'sempre', 'mattina', 'sera', 'ritardo', 'manovra deposito']);
-const odd = ids.filter(id => T[id] && !NORMAL.has(T[id].when)).map(id => `${id} (${T[id].when}, ${uses[id]} volte)`);
+const odd = ids.filter(id => T[id] && T[id].when && !NORMAL.has(T[id].when)).map(id => `${id} (${T[id].when}, ${uses[id]} volte)`);
 console.log(`movements used in the normal day that the rules give for other situations: ${odd.length ? odd.join(', ') : 'none'}`);
 if (r.pidChanged) console.log(`WARNING: ${r.pidChanged} moves changed path after starting (not recorded right)`);
 if (r.rt.viol || r.rt.swViol || r.rt.noId || r.pidChanged) process.exit(1);

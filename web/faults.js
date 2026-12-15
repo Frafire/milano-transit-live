@@ -22,7 +22,7 @@
 // up to the next signal; web/routes.js). The DCT can also let a train standing at a signal by from its card.
 //
 // D3: people and emergencies (a station, or a stretch). persona (11: someone on the tracks; the DCT presses the red
-// button and cuts the power around the station; rarely the person is gone when the agent gets there), investimento
+// button around the station, the power stays on: overhead line; rarely the person is gone when the agent gets there), investimento
 // (12: a person hit by a train: the station and its tracks out of use for 3-5 hours), tunnel (13: someone in the
 // tunnel; after the police the first trains go through in marcia a vista), incendio (20: fire in a station, it closes;
 // smoke in the tunnel: red button and no power), malore_stazione (22: a person taken ill in a station: the trains slow
@@ -157,10 +157,11 @@
     }
     const half_ = () => (c.half || 52.5);
     // the track of a person or an object: 'N' (pari, towards Comasina) or 'S' (dispari); null: both
-    const SIDE = [['SAN DONATO', 'PORTO DI MARE'], ['LODI', 'PORTA ROMANA'], ['CENTRALE', 'COMASINA']];
-    const idxOf = w => G.names.findIndex(n => String(n).toUpperCase().startsWith(w));
-    const parallel = X => SIDE.some(([p, q]) => { const i = idxOf(p), j = idxOf(q); return i >= 0 && j >= 0 && X >= Math.min(i, j) && X <= Math.max(i, j); });
-    const oneTrack = X => parallel(X) && rnd() < 0.5 ? null : rnd() < 0.5 ? 'N' : 'S';
+    // (the stretches with the two tracks side by side and how often both are taken there: the Excel's sheet Tratte
+    // parallele, c.parallele; nothing of them is written here)
+    const normSt = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), idxOf = w => { const n = normSt(w); return n ? G.names.findIndex(x => normSt(x).startsWith(n)) : -1; };
+    const SIDE = (c.parallele || []).map(r => { const i = idxOf(r.da), j = idxOf(r.a); return i >= 0 && j >= 0 ? { a: Math.min(i, j), b: Math.max(i, j), p: (r.entrambi == null ? 50 : +r.entrambi) / 100 } : null; }).filter(Boolean);
+    const oneTrack = X => { const P = SIDE.find(z => X >= z.a && X <= z.b); return P && rnd() < P.p ? null : rnd() < 0.5 ? 'N' : 'S'; };
     const trackTxt = t => t === 'N' ? ' pari' : t === 'S' ? ' dispari' : ', entrambi i binari';
     // why a failure cannot start now on that target (null: it can)
     function cannot(kind, target) {
@@ -362,8 +363,12 @@
       }
       if (what === 'power') { unLine(f); end(f, tx('energia.ridata', { tratta: f.what }), 'pc'); return null; }
       if (what === 'red') {                    // pulsante rosso and no power: around the station, or the stretch of the tunnel
-        const [a, b] = f.kind === 'tunnel' ? [f.a, f.a + 1] : f.around, ex = f.track ? { track: f.track } : undefined; f.zones = (f.zones || []).concat([L.zone('red', a, b, ex), L.zone('power', a, b, ex)]);
-        say(f, 'pc', tx('emergenza.pulsante_rosso', { da: name(a), a: name(b) + (f.track ? ', binario' + trackTxt(f.track) : '') }));
+        // (a person on the tracks: the red button only, no power cut, the M3 has an overhead line, no risk of electrocution:
+        // the colleague, 1 Nov 2026; Giovanni 14 Dec 2026)
+        const [a, b] = f.kind === 'tunnel' ? [f.a, f.a + 1] : f.around, ex = f.track ? { track: f.track } : undefined, cut = f.kind !== 'persona';
+        f.zones = (f.zones || []).concat(cut ? [L.zone('red', a, b, ex), L.zone('power', a, b, ex)] : [L.zone('red', a, b, ex)]);
+        if (cut) say(f, 'pc', tx('emergenza.pulsante_rosso', { da: name(a), a: name(b) + (f.track ? ', binario' + trackTxt(f.track) : '') }));
+        else say(f, 'pc', tx('emergenza.dct.pulsante_rosso', { tratta: name(a) + ' – ' + name(b) + (f.track ? ', binario' + trackTxt(f.track) : '') }));
         if (f.kind === 'persona') { f.ph = 'recover'; f.gone = rnd() < 0.1; f.until = S.t + (f.gone ? between(180, 300) : between(600, 1800)); say(f, 'ag', tx('emergenza.persona.scendo')); }
         if (f.kind === 'tunnel') { f.ph = 'recover'; f.until = S.t + between(900, 3600); say(f, 'pc', tx('emergenza.tunnel.chiamo_polizia', { da: name(a), a: name(b) })); }
         if (f.kind === 'investimento') { f.ph = 'recover'; f.until = S.t + between(10800, 18000); L.station(f.st, true);
@@ -423,7 +428,9 @@
         else { f.ph = 'rescue'; f.until = S.t + between(1800, 3600); say(f, 'pc', tx('soccorso.badoni.nessun_treno')); }
       }
       else if (what === 'home' || what === 'homeEnd') {
-        f.maint = f.ph === 'udt' ? 3 : 2;
+        // (a driver on strike going back is no fault: the train is fine, into a place of the rimessa, out again at 15:00; with
+        // maint it went into the officina as broken and never came back for the guaranteed band, Giovanni 21 Nov 2026)
+        f.maint = f.kind === 'rientro' ? 0 : f.ph === 'udt' ? 3 : 2;
         if (!L.home) return { no: true };
         if (!L.home(f.k, what === 'homeEnd', f.turnX)) { if (what === 'homeEnd') { f.ph = 'homeWait'; say(f, 'pc', tx('guasto.rientro.fine_prossima_corsa')); say(f, 'dr', tx('guasto.ricevuto_passo')); return null; } return { no: true }; }
         f.ph = 'homing'; say(f, 'pc', what === 'homeEnd' ? tx('guasto.rientro.fine_corsa') : tx('guasto.rientro.prossima_stazione'));

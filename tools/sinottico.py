@@ -24,7 +24,7 @@ via = bends of a piece (px, in order from its node a to its node b); part = a pi
 from node a); signals = the piece each signal is on and how far along (0-1); places = the depot places by node; labels =
 names written in the drawing; platforms, badges, fmap: the line's.
 """
-import json, re, math, os, sys, collections, cmath
+import json, re, math, os, sys, collections
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KX, KY = 111320 * math.cos(math.radians(45.43)), 111320
@@ -51,23 +51,6 @@ def rdp(P, eps):
         if d_ > dm: i, dm = k, d_
     if dm <= eps: return [P[0], P[-1]]
     return rdp(P[:i + 1], eps)[:-1] + rdp(P[i:], eps)
-
-
-def bends(real, A, B, eps=1.6):
-    """the real shape of a piece (metres, y north) turned and scaled so that its ends fall on A and B (px, y down):
-    the bends in between, or [] when it is straight enough"""
-    z = [complex(x, -y) for x, y in real]                 # (y down, as in the drawing)
-    if abs(z[-1] - z[0]) < 1e-6: return []
-    s = (complex(*B) - complex(*A)) / (z[-1] - z[0]); t = complex(*A) - s * z[0]
-    w = [s * q + t for q in z]
-    ch = abs(w[-1] - w[0]) or 1
-    dev = max(abs(((q - w[0]) / (w[-1] - w[0])).imag) * ch for q in w)
-    if dev < max(3.0, 0.035 * ch): return []
-    # (a track that turns right round, as the test loop or a long curve between two nodes put close together: its shape
-    # would swell into a balloon; left to the horizontal and 45-degree drawing, to shape by hand)
-    if sum(abs(w[i + 1] - w[i]) for i in range(len(w) - 1)) > 1.2 * ch: return []
-    P = rdp([(q.real, q.imag) for q in w], eps)
-    return [[round(x, 1), round(y, 1)] for x, y in P[1:-1]]
 
 
 def add_dirs(net, sigs):
@@ -229,12 +212,6 @@ def deposito(m3='m3.json'):
         if x <= K[0]: return XK[0] - (K[0] - x) * SX
         if x >= K[-1]: return XK[-1] + (x - K[-1]) * SX
         i = next(j for j in range(1, len(K)) if K[j] >= x); u = (x - K[i - 1]) / ((K[i] - K[i - 1]) or 1); return XK[i - 1] + (XK[i] - XK[i - 1]) * u
-    def octi(A, B):
-        dx, dy = B[0] - A[0], B[1] - A[1]
-        if abs(dx) < 2 or abs(dy) < 2 or abs(abs(dx) - abs(dy)) < 2: return [B]
-        m = min(abs(dx), abs(dy)); sx, sy = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
-        if abs(dx) > abs(dy): h = (abs(dx) - m) / 2; return [[A[0] + sx * h, A[1]], [A[0] + sx * (h + m), B[1]], B]
-        v = (abs(dy) - m) / 2; return [[A[0], A[1] + sy * v], [B[0], A[1] + sy * (v + m)], B]
     UP = {}
     if door:
         far = {}

@@ -10,7 +10,7 @@ horizontal; the nodes on rows (one row a track, 4 m apart in the real depot); th
 each piece from node to node as a horizontal line then a 45-degree diagonal. The signals of the depot are kept as the
 piece they are on and how far along it (0-1), the depot places as their nodes, so moving a node moves them too.
 """
-import json, math, os, sys, collections
+import json, math, os, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'data', 'schema_deposito_m3.json')
@@ -44,7 +44,7 @@ P = {n: xy(*NODES[str(n)]) for n in nodes}
 x0 = min(p[0] for p in P.values()); y0 = min(p[1] for p in P.values())
 rot = {n: ((p[0] - x0) * c - (p[1] - y0) * s, (p[0] - x0) * s + (p[1] - y0) * c) for n, p in P.items()}
 ROW_M, SX, SY = 4.0, 0.9, 11.0                                 # 4 m a track; px per metre along, px per row
-ymin = min(v[1] for v in rot.values()); ymax = max(v[1] for v in rot.values())
+ymax = max(v[1] for v in rot.values())
 sch = {n: [round(v[0] * SX, 1), round((ymax - v[1]) / ROW_M) * SY] for n, v in rot.items()}   # (north up)
 xmin = min(v[0] for v in sch.values())
 for v in sch.values(): v[0] = round(v[0] - xmin + 40, 1); v[1] = v[1] + 40

@@ -32,6 +32,9 @@
     const NORMAL = new Set(o.normal || ['servizio normale', 'sempre', 'mattina', 'sera', 'ritardo', 'manovra deposito']);
     const WHEN = {}, PRIO = {}, WAYS = {}, P = { alta: 3, media: 2, bassa: 1 };
     for (const it of o.itineraries || []) { WHEN[it.id] = it.when; PRIO[it.id] = P[it.prio] || 0; WAYS[it.id] = it.ways; }
+    // out of the depot and out of a tail (Itinerari, column Da): Precedenze 8 and 29 (San Donato, #A06 and the tails)
+    const DEP_OUT = new Set((o.itineraries || []).filter(it => /uscita deposito/i.test(it.frm || '')).map(it => it.id));
+    const TAIL_OUT = new Set((o.itineraries || []).filter(it => /tronchetto/i.test(it.frm || '')).map(it => it.id));
 
     // routes[k] = [{ pid, d0, d1, n, pieces: [[edge, l0, l1, pEnd]], nodes: [[node, p]], id, way, ready }]
     // allow: situations in force now besides the normal service (a closure: its movements need no authorisation)
@@ -137,7 +140,7 @@
     // the switches of the line on a path between two points (not the depot ones): [[d, node]]
     const SW = {};
     function switchesOn(pid, a, b) {
-      if (!SW[pid]) { SW[pid] = []; const pe = PE[pid]; if (pe) for (const [ei, dir, x0, x1] of pe.e) { const nd = dir > 0 ? NE[ei].b : NE[ei].a; if (isSwitch(nd) && !depotSwitch(nd)) SW[pid].push([x1, nd]); } }
+      if (!SW[pid]) { SW[pid] = []; const pe = PE[pid]; if (pe) for (const [ei, dir, , x1] of pe.e) { const nd = dir > 0 ? NE[ei].b : NE[ei].a; if (isSwitch(nd) && !depotSwitch(nd)) SW[pid].push([x1, nd]); } }
       return SW[pid].filter(([x]) => x > a && x <= b);
     }
     // does train k hold a route over this switch? (check for the tests: no train goes over a switch without a route)
@@ -153,6 +156,14 @@
         if (who.size >= cap) return { full: ei, trains: who.size };
       }
       return null;
+    }
+    // the priority of movement id of train k against movement id2 of train k2: the same as in the table, but between a
+    // train out of the depot and one out of a tail the one the caller puts first (st.depotFirst) is a step higher
+    function pairPrio(st, k, id, k2, id2, p) {
+      const df = st.depotFirst || {}, base = Math.max(PRIO[id] || 0, PRIO[id2] || 0);
+      if (DEP_OUT.has(id) && TAIL_OUT.has(id2) && df[k] != null) return df[k] ? base + 1 : base - 1;
+      if (TAIL_OUT.has(id) && DEP_OUT.has(id2) && df[k2] != null) return df[k2] ? base - 1 : base + 1;
+      return p;
     }
     // the PC authorises a signal ('n:13') or a movement of the table ('id:SD-10') for the next train
     function authorize(st, key) { st.pc[key] = (st.pc[key] || 0) + 1; return true; }
@@ -184,7 +195,7 @@
       if (needPc && !(st.pc[needPc] > 0)) { if (!dry) st.lastNo = { pc: needPc }; else st.dryNo = { pc: needPc }; return false; }
       // precedence (Giovanni's priorities, Itinerari: alta / media / bassa): a train waiting for a movement of higher
       // priority that needs the same pieces or switches goes first; this one waits for it
-      const prio = it ? PRIO[it.id] || 0 : 0;
+      const prio0 = it ? PRIO[it.id] || 0 : 0;
       st.wants = st.wants || {};
       const nodeSet = new Set(nodes.map(x => x[0]));
       let why = null;
@@ -193,16 +204,19 @@
         // trains would wait for each other)
         // (a train that waits a long time for the same thing goes first too, at the same priority: no train waits for ever)
         // (during a closure, after 3 minutes also at a lower priority: the navetta, the turns of the limited service)
-        const mine = st.wants[k], ref = mine ? mine.since : (st.t || 0), cl = st.allow && st.allow.length;
-        const older = (w.prio === prio && w.since + 90 < ref) || (cl && w.prio < prio && w.since + 180 < ref);
+        const mine = st.wants[k], ref = mine ? mine.since : (st.t || 0), cl = st.closing != null ? st.closing : st.allow && st.allow.length;
         if (+k2 === k || (st.t || 0) - w.t > 150 || w.by === k) continue;
+        // a train out of the depot and one out of a tail (San Donato): the caller says who goes first (st.depotFirst[k]:
+        // true, the depot train in time, Precedenza 8; false, the ripresa after a closure, tails first, Precedenza 29)
+        const wp = pairPrio(st, +k2, w.id, k, it && it.id, w.prio), prio = pairPrio(st, k, it && it.id, +k2, w.id, prio0);
+        const older = (wp === prio && w.since + 90 < ref) || (cl && wp < prio && w.since + 180 < ref);
         // a train that has waited 3 minutes during a closure: no other train goes on its way any more, but the ones
         // already on it (they clear it); after 15 minutes, as before (nothing waits for ever for it)
         const waited = (st.t || 0) - w.since, starving = cl && waited > 180 && waited < 900;
-        if ((w.prio <= prio && !older) && !starving) continue;
+        if ((wp <= prio && !older) && !starving) continue;
         if (!(w.nodes.some(nd => nodeSet.has(nd)) || w.pieces.some(([e, m0, m1]) => pieces.some(([e2, l0, l1]) => e2 === e && overlap(l0, l1, m0, m1))))) continue;
         if (starving && !w.pieces.some(([e]) => (occ(e) || []).some(z => z[0] === k))) { why = { yield: +k2, id: w.id, starving: true }; break; }
-        if (w.prio <= prio && !older) continue;
+        if (wp <= prio && !older) continue;
         if (free(st, +k2, w.pieces, w.nodes.map(nd => [nd, 0]), occ)) continue;
         why = { yield: +k2, id: w.id }; break;
       }
@@ -229,7 +243,7 @@
         st.lastNo = why;
         // (not a movement into a closed stretch: it cannot be set until the reopening, the others do not wait for it)
         if (why.closed != null) delete st.wants[k];
-        else if (it && why.yield == null) { const w0 = st.wants[k]; st.wants[k] = { pieces: pieces.map(x => x.slice(0, 3)), nodes: nodes.map(x => x[0]), prio, t: st.t || 0, since: w0 && w0.id === it.id ? w0.since : st.t || 0, id: it.id, by: why.train != null ? why.train : why.route }; }
+        else if (it && why.yield == null) { const w0 = st.wants[k]; st.wants[k] = { pieces: pieces.map(x => x.slice(0, 3)), nodes: nodes.map(x => x[0]), prio: prio0, t: st.t || 0, since: w0 && w0.id === it.id ? w0.since : st.t || 0, id: it.id, by: why.train != null ? why.train : why.route }; }
         else if (why.yield != null) st.yields = (st.yields || 0) + 1;
         return false;
       }

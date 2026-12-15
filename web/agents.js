@@ -83,7 +83,8 @@
     // text on its platform screens
     const S = { agents: [], t: 0, log: [], lastDep: {}, cl: null, parts: [], reopened: null, stn: {}, faults: null, zones: [] };
     // failures (web/faults.js, foglio Guasti): emergency brake of each kind of train
-    const FX = FXmod ? FXmod.create({ S, G, DT, loadAt, weekday: o.weekday, radio: o.radio, tempi: o.tempi, badoni: o.badoni, half, vyard: (ops.depot_speed_kmh || 15) / 3.6, catalog: o.faults || [], unitOf: o.unitOf, hasSocimi: !!o.hasSocimi, emBrake: a => ((PERF[o.kindOf ? o.kindOf(a.k, S.t) : 'meneghino'] || {}).brake_emergency || 1.5),
+    const VYARD = (ops.depot_speed_kmh || 15) / 3.6;
+    const FX = FXmod ? FXmod.create({ S, G, DT, loadAt, weekday: o.weekday, radio: o.radio, tempi: o.tempi, parallele: o.parallele, badoni: o.badoni, half, vyard: (ops.depot_speed_kmh || 15) / 3.6, catalog: o.faults || [], unitOf: o.unitOf, hasSocimi: !!o.hasSocimi, emBrake: a => ((PERF[o.kindOf ? o.kindOf(a.k, S.t) : 'meneghino'] || {}).brake_emergency || 1.5),
       line: {
         // the signals and switches of the main tracks (where the line failures happen), the route behind a signal
         sigs: () => [...new Set([G.N.pid, G.S.pid].flatMap(pid => (o.sigall && o.sigall[pid] || []).map(x => x[1])))].filter(n => !RT.isPcSignal(n)).sort((x, y) => x - y),
@@ -246,9 +247,28 @@
       }
     }
     // how far the centre of agent a may go on its path, and what stops it
+    // when the plan has the train past point d of its move (the first time it is beyond it), or null
+    function planTimeAt(k, leg, d) {
+      const s = leg && leg.plan && leg.si != null ? planOf(k)[leg.si] : null;
+      if (!s || s[0] !== leg.pid) return null;
+      const ts = s[3], ds = s[4];
+      for (let i = 1; i < ds.length; i++) if (ds[i] > d + 0.5) return ds[i] === ds[i - 1] ? ts[i - 1] : ts[i - 1] + (ts[i] - ts[i - 1]) * Math.max(0, (d - ds[i - 1]) / (ds[i] - ds[i - 1]));
+      return null;
+    }
+    // a train out of the depot against one out of a tail at San Donato (web/routes.js, st.depotFirst): in the ripresa
+    // after a closure the tails go first (Precedenza 29, Giovanni 14 Dec 2026: "nel caso di ripresa dopo un guasto o un
+    // problema grave"); else the depot train in time, not early, goes first (Precedenza 8: "ad inizio giornata per favorire
+    // i treni in uscita"); a depot train early, or not on its plan, has no precedence either way
+    function depotFirst(a, leg) {
+      if (a.status !== 'from_depot') return null;
+      if (S.reopened != null && S.agents.some(x => x.reopenOut && x.mode === 'shuttle' && (x.status === 'empty' || x.status === 'from_depot') && !x.hidden)) return false;
+      const tp = planTimeAt(a.k, leg, a.d);
+      return tp != null && S.t >= tp ? true : null;
+    }
     function authority(a, leg) {
       let lim = Infinity, why = null;
       const nose = a.d + half;
+      { const df = depotFirst(a, leg); S.rt.depotFirst = S.rt.depotFirst || {}; if (df == null) delete S.rt.depotFirst[a.k]; else S.rt.depotFirst[a.k] = df; }
       // other trains on the same track pieces in front (also those coming the other way)
       const pe = pathEdges[a.pid];
       if (pe) for (const [ei, dir, x0, x1] of pe.e) {
@@ -484,7 +504,9 @@
       if (turnX != null && a.stopAt === turnX && dir === 'N') { a.legs = [{ kind: 'unload' }, { kind: 'turnhome', X: turnX }]; a.stopAt = null; a.mode = 'home'; a.pcHold = false; return true; }
       if (endOfRun && leg.stops.length > 1) { a.legs = [leg, { kind: 'unload' }, { kind: 'home', dir }]; a.mode = 'home'; a.pcHold = false; return true; }     // the whole run first
       if (a.v === 0 && (a.at === 0 || a.at === last) && (a.stopAt != null || S.t < a.wait || !leg || a.status !== 'service')) {
-        a.legs = [{ kind: 'unload' }, a.at === 0 ? { kind: 'depot' } : { kind: 'tailpark' }]; a.stopAt = null;
+        // (at Comasina, no closure: the usual turn and empty to ROD; parked in a tail it took the place the service turns in,
+        // the strike's 18:00, Giovanni 21 Nov 2026)
+        a.legs = [{ kind: 'unload' }, a.at === 0 ? { kind: 'depot' } : S.cl ? { kind: 'tailpark' } : { kind: 'turnempty' }]; a.stopAt = null;
       } else if (leg && leg.stops && leg.stops.length && a.stopAt == null) {
         if (!endOfRun) { leg.stops = leg.stops.slice(0, 1); leg.end = leg.stops[0].d; }
         a.legs = [leg, { kind: 'unload' }, { kind: 'home', dir }];
@@ -549,7 +571,7 @@
     // tracks the page gives (o.depotPark: { q, pid, d }), when it gets to the depot; null: into the depot as before
     function parkOff(a) {
       const r = o.depotPark ? o.depotPark(a.k) : null; if (!r) return false;
-      a.hidden = false; a.mode = 'static'; a.status = 'parked'; a.pid = r.pid; a.d = r.d; a.v = 0; a.legs = []; a.stopAt = null; a.vlim = null;
+      a.hidden = false; a.mode = 'static'; a.status = 'parked'; a.pid = r.pid; a.d = r.d; a.v = 0; a.legs = []; a.stopAt = null; a.vlim = null; a.red = null; a.why = null;
       a.attached = null; a.illMove = false; a.pcf = null; delete S.rt.routes[a.k];
       if (r.plain) { a.depotQ = r.q; return true; }            // (a place of the rimessa: not broken)
       a.broken = true; a.officina = r.q; return true;
@@ -614,12 +636,22 @@
       }
       return legs;
     }
+    const strikeOn = () => !!(S.faults && S.faults.list && S.faults.list.some(f => f.kind === 'sciopero' && !f.done));
     const DEPOT_END = G ? Math.max(0, G.names.findIndex(n => /SAN DONATO/i.test(n))) : 0;
     let lastDep_ = null;
     function lastDeparture() {
       if (lastDep_ == null) { lastDep_ = 0; for (let m = 0; m < nTrains(); m++) for (const z of planOf(m)) if (z[1] === 'service') lastDep_ = Math.max(lastDep_, z[3][0]); }
       return lastDep_;
     }
+    // by its own tabella, now: 'out' (it has runs to do), the time it is due out of the depot again (it would be in the
+    // depot till then, for longer than `gap` seconds), or null (its service is over for today)
+    function planNow(k, t, gap) {
+      const plan = planOf(k), j = plan.findIndex(z => z[1] === 'service' && z[3][0] > t - 120);
+      if (j < 0) return null;
+      for (let i = j - 1; i >= 0 && plan[i][3][1] > t; i--) if (plan[i][1] === 'from_depot') return plan[i][3][0] > t + gap ? plan[i][3][0] : 'out';
+      return 'out';
+    }
+    const planLeft = (k, t) => { let x = -1e9; for (const z of planOf(k)) if (z[1] === 'service') x = Math.max(x, z[3][0]); return x - t; };
     // a run from station X the way o2 to the end T of the part; towards a B turn at T: over its crossover at the end
     function runTo(X, o2, T, pid, off, firstD) {
       const tn = !(T === 0 || T === last) && turnAt(T, o2), stops = [];
@@ -663,13 +695,19 @@
         out.push({ pid: outP.pid, status: 'turnback', stops: [], end: stopP(outP, o2, X), start: outP.tail[0], rev: true });
         const r = runTo(X, o2, T, outP.pid, 0, stopP(outP, o2, X));
         if (outP.pid !== (o2 === 'N' ? G.N.pid : G.S.pid)) { r.stops.forEach(z => { z.d = stopP(outP, o2, z.st); }); r.end = r.stops[r.stops.length - 1].d; }
-        if (S.reopened) withTimetable(r, X, o2, false, a);
-        // after reopening, once the timetable has no more runs for it (end of the service): empty to San Donato and
-        // into the depot, where it is switched off
-        if (S.reopened && !r.timed && S.t > lastDeparture() - 600) {
+        // after reopening every train out takes the free runs of the timetable; one whose own tabella is over by now, or
+        // has it in the depot for a while, goes home (and comes out again when its tabella does: a.backAt)
+        const strike = strikeOn(), pn = S.reopened && !strike ? planNow(a.k, S.t, X === DEPOT_END ? 1200 : 3000) : 'out', home = pn !== 'out';
+        if (S.reopened) a.backAt = home && pn != null ? pn : null;
+        if (S.reopened && !home) withTimetable(r, X, o2, false, a);
+        // once the timetable has no more runs for it (end of the service) too: empty to San Donato and into the depot,
+        // where it is switched off
+        // (in a strike too, where the trains take the runs as after a reopening: they ran all night, 27 Nov 2026)
+        if (!S.reopened && strike) withTimetable(r, X, o2, true);
+        if ((S.reopened && home) || ((S.reopened || strike) && !r.timed && S.t > lastDeparture() - 600)) {
           if (X === DEPOT_END) { out.length = 0; out.push({ kind: 'depot' }); return out; }
           r.status = 'empty'; r.stops = [r.stops[0], r.stops[r.stops.length - 1]];
-        } else if (!S.reopened) withTimetable(r, X, o2, true);
+        } else if (!S.reopened && !strike) withTimetable(r, X, o2, true);
         return pushRun(out, r);
       }
       const tn = turnAt(X, dir), main = o2 === 'N' ? G.N : G.S;
@@ -688,24 +726,15 @@
         const r = runTo(X, o2, T, tr.pid, tr.off, dP); withTimetable(r, X, o2, true);
         return pushRun(out, r);
       }
-      { const tr = tn_.t, off = tr.d_dep - stopOf(o2, X), r = runTo(X, o2, T, tr.pid, off, tr.d_dep);
-        r.rev = true; r.cTurn = true; withTimetable(r, X, o2, true); return pushRun(out, r); }
-      if (tn.kind === 'A') {   // on beyond the crossover, change cab, over it into the other platform
-        const tr = tn.t, stub = a.d + (tr.stub_d - stopOf(dir, X)), dP = stopOf(o2, X) + tr.off;
-        out.push({ pid: a.pid, status: 'turnback', stops: [], end: stub, start: a.d });
-        out.push({ pid: tr.pid, status: 'turnback', stops: [], end: dP, start: tr.d0, rev: true });
-        const r = runTo(X, o2, T, tr.pid, tr.off, dP); withTimetable(r, X, o2, true);
-        return pushRun(out, r);
-      }
       // C: passengers board here; change cab and leave backwards over the crossover behind the station
-      const tr = tn.t, off = tr.d_dep - stopOf(o2, X), r = runTo(X, o2, T, tr.pid, off, tr.d_dep);
+      const tr = tn_.t, off = tr.d_dep - stopOf(o2, X), r = runTo(X, o2, T, tr.pid, off, tr.d_dep);
       r.rev = true; r.cTurn = true; withTimetable(r, X, o2, true); return pushRun(out, r);
     }
     // a tail is free when nobody stands in its last 200 m and nobody else is on the way in
     function tailFree(a, mp) {
       const pe = pathEdges[mp.pid]; if (!pe) return true;
       for (const b of S.agents) if (b !== a && !b.hidden && b.legs[0] && b.legs[0].tailOf === mp.pid) return false;
-      for (const [ei, , x0, x1] of pe.e) { if (x1 < mp.tail[1] - 200) continue; const l = edgeMap.get(ei); if (l && l.some(z => z[0] !== a.k)) return false; }
+      for (const [ei, , , x1] of pe.e) { if (x1 < mp.tail[1] - 200) continue; const l = edgeMap.get(ei); if (l && l.some(z => z[0] !== a.k)) return false; }
       return true;
     }
     // the run takes the times of a timetable run from that station, that way (it never leaves more than a minute
@@ -772,7 +801,7 @@
     }
     // closing: every M3 train becomes an agent of the closure. pos: positions now (posNow)
     function close(cl) {
-      SLOW = null; S.cl = cl; S.reopened = null; S.lastDep = {}; usedRuns.clear();
+      SLOW = null; S.cl = cl; S.reopened = null; S.lastDep = {}; usedRuns.clear(); S.agents.forEach(a => { a.reopenOut = false; });
       // one track only at an end: another way of turning there, or a navetta on the other track, the service turning
       // at the station on the other side of it
       const ends = cl.ends || {}; S.turnOv = {}; S.nav = []; S.navInfo = {}; S.navWant = {};
@@ -785,6 +814,7 @@
       S.clEff = { a: ea, b: eb }; CLOSED0 = closedPieces(cl); CLOSED = ea !== cl.a || eb !== cl.b ? closedPieces(S.clEff) : CLOSED0;
       // the closure's own movements (and the moves against the usual direction its turns make, as at Maciachini)
       S.rt.allow = ['chiusura servizio limitato', 'chiusura tratta', 'chiusura con navetta', 'binario unico'];
+      S.rt.closing = true;      // (the precedence of a train waiting long during a closure: web/routes.js; over at the reopening)
       // the signals into the closed stretch go back to red: a route over it that no train has entered yet is cancelled
       for (const [k, rs] of Object.entries(S.rt.routes)) {
         const a = S.agents[+k], nose = a ? a.d + half : -Infinity;
@@ -827,7 +857,12 @@
         if (j >= plan.length) continue;                          // the end of its day: it goes on as planned
         const P = partOf(stopsOf(plan[j])[0].st);
         if (P) { a.mode = 'shuttle'; a.part = P; a.legs = legsFromPlan(a.k, p_si, P, waiting ? null : a.d); continue; }
-        // its next run starts on the closed side: what is moving finishes, then it waits there
+        // its next run starts on the closed side. Still in its place in the depot, not yet due out: it stays there, switched
+        // off, and comes out at the reopening for the first run it can take (it came out at its time all the same and stood
+        // on a platform of San Donato: three of them out during an investimento, the platforms full, and after the
+        // reopening San Donato and the depot waited for each other until the night; Giovanni 27 Nov 2026, a day played)
+        if (waiting && s[1] === 'from_depot') { a.mode = 'static'; a.status = 'parked'; a.v = 0; a.legs = []; a.depotHold = p_si; continue; }
+        // what is moving finishes, then it waits there
         a.legs = [legOfSeg(s, waiting ? null : a.d), { kind: s[1] === 'to_depot' || s[1] === 'from_depot' ? 'park' : 'held' }]; a.mode = 'held';
       }
       // the navetta: of the trains caught on its track in its stretch, the one nearest the closed stretch (so that the
@@ -882,7 +917,7 @@
       if (m.kind === 'home') {
         const main = m.dir === 'N' ? G.N : G.S, d = mapTo(a.pid, a.d, main.pid);
         if (d == null && a.at === 0) { a.legs.unshift({ kind: 'depot' }); return true; }
-        if (d == null && a.at === last) { a.legs.unshift({ kind: 'tailpark' }); return true; }
+        if (d == null && a.at === last) { a.legs.unshift({ kind: S.cl ? 'tailpark' : 'turnempty' }); return true; }
         if (d == null) { a.status = 'stopped'; a.stoppedSince = S.t; return false; }
         // northbound: to Comasina, the usual turn there (its tails stay free for the service), then empty to ROD
         if (m.dir === 'N') a.legs.unshift({ pid: main.pid, status: 'empty', stops: [], start: d, end: main.stops[main.stops.length - 1], rev: !!m.rev }, { kind: 'turnempty' });
@@ -891,7 +926,10 @@
       }
       if (m.kind === 'turnempty') {
         a.at = last; a.arr = 'N'; a.part = [0, last]; const L2 = nextShuttleLegs_(a), i = L2.findIndex(l => !l.kind && l.status === 'service');
-        if (i < 0) { a.legs.unshift({ kind: 'tailpark' }); return true; }
+        // (no tail free to turn in yet: it waits on the platform and tries again, as the trains in service do; parked in
+        // the tail instead it took the place the others turn in, and Comasina jammed: the strike's 18:00, 21 Nov 2026)
+        if (L2.length && L2.every(l => l.kind === 'retry')) { a.legs.unshift({ kind: 'turnempty', noTail: m.noTail }); a.wait = S.t + 20; a.why = 'tronchetto'; return false; }
+        if (i < 0) { a.legs.unshift({ kind: 'tailpark', noTurn: !!m.noTail }); return true; }
         const r = L2[i]; if (r.runKey) usedRuns.delete(r.runKey); const pe = pathEdges[r.pid].e;
         a.legs.unshift(...L2.slice(0, i), { pid: r.pid, status: 'empty', stops: [], start: r.start, end: pe[pe.length - 1][3] - half - 5, rev: r.rev, cTurn: r.cTurn }, { kind: 'depot' }); return true;
       }
@@ -944,8 +982,8 @@
         if (o.depotMoved) o.depotMoved(a.k, m.q);
         if (a.mode === 'plan') { a.wait = Math.max(m.wait || 0, S.t); a.legs = [planLeg(a.k, a.si)]; } else { a.legs = []; a.depotQ = m.q; }
         return false; }
-      if (m.kind === 'brentaIn') return brentaIn(a, m);
-      if (m.kind === 'brentaPark') { a.mode = 'static'; a.status = 'parked'; a.v = 0; a.inside = null; a.inTail = 'brenta'; a.brenta = null; delete S.rt.routes[a.k]; a.legs = []; S.log.push({ t: S.t, k: a.k, brenta: true }); return false; }
+      if (m.kind === 'ricIn') return ricIn(a, m);
+      if (m.kind === 'ricPark') { a.mode = 'static'; a.status = 'parked'; a.v = 0; a.inside = null; a.inTail = m.ric; delete S.rt.routes[a.k]; a.legs = []; S.log.push({ t: S.t, k: a.k, ric: m.ric }); return false; }
       if (m.kind === 'pcfwait') return pcfWait(a);
       if (m.kind === 'assign') { assign(a); return a.legs.length > 0; }
       if (m.kind === 'retry') { a.legs.unshift(...nextShuttleLegs(a)); const ok = a.legs[0] && a.legs[0].kind !== 'retry'; a.why = ok ? null : 'tronchetto'; return ok; }
@@ -979,7 +1017,13 @@
       if (m.kind === 'tailpark') {
         // at Comasina: into a free tail and switched off there
         const cands = (G.pairs && G.pairs.length ? G.pairs : [{ N: G.N, S: G.S }]).filter(p => mapTo(a.pid, a.d, p.N.pid) != null);
-        const Pp = cands.find(p => tailFree(a, p.N)) || cands[0]; if (!Pp) { a.status = 'stopped'; return false; }
+        // (both tails taken: the usual turn and empty to ROD; it waited for ever on the arrival platform and the line jammed
+        // behind it, the strike's 18:00, Giovanni 21 Nov 2026)
+        const free = cands.find(p => tailFree(a, p.N));
+        if (!free && !m.noTurn && !S.cl) { a.legs.unshift({ kind: 'turnempty', noTail: true }); return true; }
+        // (in a closure with no tail free: it stays at the platform and waits for orders, not for ever at the signal of a
+        // tail with a train switched off in it)
+        const Pp = free || (S.cl ? null : cands[0]); if (!Pp) { a.status = 'stopped'; a.stoppedSince = S.t; delete S.rt.routes[a.k]; return false; }
         a.legs.unshift({ pid: Pp.N.pid, status: 'turnback', stops: [], end: Pp.N.tail[1], start: mapTo(a.pid, a.d, Pp.N.pid), tailOf: Pp.N.pid }, { kind: 'park' });
         return true;
       }
@@ -991,13 +1035,32 @@
     // ---------- reopening: back to the timetable ----------
     function reopen(t) {
       S.reopened = t; S.cl = null; S.parts = [[0, last]];
+      // (the precedence of the closure, a train waiting long goes first even at a lower priority: over now. It stayed on for
+      // the rest of the day: a train out of a tail at San Donato gave way to one out of the depot for 48 minutes, investimento
+      // at Porto di Mare, 14 Dec 2026. The closure's own movements stay allowed: trains still finishing a turn of the closure)
+      S.rt.closing = false;
       for (const [X, x] of Object.entries(S.stn || {})) if (x.dest) { const y = S.stn[X] = Object.assign({}, x); delete y.dest; if (!Object.keys(y).length) delete S.stn[X]; } S.turnOv = {}; S.nav = []; S.navWant = {}; S.agents.forEach(a => { a.navOut = false; });
       SLOW = CLOSED ? { set: new Set(CLOSED), until: t + 1200, kmh: 40 } : null;
       NAVHOLD = CLOSED && CLOSED0 && CLOSED !== CLOSED0 && S.agents.some(x => x.mode === 'navetta' || x.navBack) ? new Set([...CLOSED].filter(e => !CLOSED0.has(e))) : null;
       CLOSED = null; CLOSED0 = null; usedRuns.clear();
+      // kept in the depot by the closure when they were due out: out now, in the order of their tabelle, one every 4
+      // minutes, and into the service. One whose tabella is over by now (or has it in the depot) stays, unless it stands
+      // on the way out of one that goes: then it goes out first, as in the timetable, and comes back in from San Donato
+      const held = S.agents.filter(a => a.depotHold != null && a.mode === 'static' && a.status === 'parked' && !a.hidden && !a.strike && !a.broken)
+        .map(a => ({ a, sg: planOf(a.k)[a.depotHold] })).filter(x => x.sg && x.sg[1] === 'from_depot').sort((x, y) => x.sg[3][0] - y.sg[3][0]);
+      const goes = new Set(held.filter(x => planNow(x.a.k, t, 1200) === 'out' && planLeft(x.a.k, t) >= 2700));
+      for (let more = true; more;) { more = false;
+        for (const x of held) if (!goes.has(x) && [...goes].some(y => { const d = mapTo(x.a.pid, x.a.d, y.sg[0]); return d != null && d > y.sg[4][0] + 1; })) { goes.add(x); more = true; } }
+      held.forEach((x, i) => { const a = x.a; a.depotHold = null; if (!goes.has(x)) { resumeDay(a, t); return; }
+        a.mode = 'shuttle'; a.status = 'empty'; a.part = [0, last]; a.wait = t + 60 + 240 * [...goes].filter(y => held.indexOf(y) < i).length; a.at = null; a.kept = false; a.legs = [legOfSeg(x.sg, null), { kind: 'assign' }]; a.outNow = true; a.reopenOut = true; });
       for (const a of S.agents) {
+        if (a.outNow) { a.outNow = false; continue; }
+        if (a.depotHold != null) a.depotHold = null;
         if (a.status === 'parked' && !a.hidden && a.mode === 'static' && !a.strike && !a.broken) { resumeDay(a, t); continue; }
         if (a.hidden || a.status === 'parked') continue;
+        // (on its way into a tail, a ricovero or the depot by an order of the DCT: it finishes; it was given a run from
+        // the station it had left, with the stops of that run off the end of its path)
+        if (a.mode === 'inside' && a.legs.some(l => l.kind === 'ricIn' || l.kind === 'ricPark' || l.kind === 'tailpark' || l.kind === 'park' || l.kind === 'depot')) continue;
         a.part = [0, last];
         // the navetta, and a train going back on its track, on a track the wrong way: to the next station, change of cab,
         // back on that track the right way, then on in service (meanwhile no train goes into the stretch: NAVHOLD)
@@ -1032,7 +1095,10 @@
           }
           a.mode = 'shuttle';
         } else if (a.status === 'stopped' || a.mode === 'inside' || a.status === 'held' || a.mode === 'held' || a.mode === 'navetta') {
-          a.status = a.status === 'stopped' ? 'service' : a.status; a.legs = [{ kind: 'assign' }]; a.mode = 'shuttle';
+          // (on its way out of the depot when the stretch closed, standing at a signal of the depot since: it goes on to San
+          // Donato; with no move left it stood there for ever, and the trains due out after it behind it)
+          const out0 = a.legs[0] && !a.legs[0].kind && a.legs[0].status === 'from_depot' ? a.legs[0] : null;
+          a.status = a.status === 'stopped' ? 'service' : a.status; a.legs = out0 ? [out0, { kind: 'assign' }] : [{ kind: 'assign' }]; a.mode = 'shuttle';
         }
       }
     }
@@ -1054,14 +1120,22 @@
     function wake(a) {
       if (!a || a.attached != null) return false;
       if (a.mode === 'static' && a.status === 'parked' && a.strikeDepot) { a.strikeDepot = false; resumeDay(a, S.t); return true; }     // (in the depot by its plan)
+      // (sent in off its plan, standing in a place of the rimessa, web/DepotM3.js rimessaPark: out of the depot to San Donato as
+      // the regolatore's recall; it was taken for a train in a tail of Comasina and stayed there, the strike's 15:00)
+      if (a.mode === 'static' && a.status === 'parked' && !a.hidden && a.depotQ != null) { const r = o.depotOut ? o.depotOut(a.depotQ) : null; if (!r) return false;
+        a.mode = 'shuttle'; a.status = 'empty'; a.part = [0, last]; a.v = 0; a.wait = S.t + 60; a.inside = null; a.at = null; a.depotQ = null; a.kept = false;
+        a.legs = [{ pid: r.pid, status: 'from_depot', stops: [], start: r.start, end: r.end }, { kind: 'assign' }]; return true; }
       if (a.hidden) { if (!wakeFree()) return false; a.pid = G.S.pid; a.d = wakeD(); a.hidden = false; a.at = 0; a.arr = 'S'; }
       else if (a.status === 'parked') { a.at = last; a.arr = 'N'; }
       else return false;
       a.mode = 'shuttle'; a.status = 'empty'; a.part = [0, last]; a.v = 0; a.wait = S.t + 60; a.legs = [{ kind: 'assign' }]; a.inside = null; return true;
     }
     // after reopening, a train switched off in the depot: its next run out of the depot (the ones missed are gone)
+    // (only a train in the depot: one switched off in a tail of Comasina or in a ricovero by an order waits there for its
+    // recall; it was given its next run out of the depot and started it from the tail, across the whole line)
+    const onLine = a => [{ N: G.N, S: G.S }].concat(G.pairs || []).some(P => mapTo(a.pid, a.d, P.N.pid) != null || mapTo(a.pid, a.d, P.S.pid) != null);
     function resumeDay(a, t) {
-      const plan = planOf(a.k); if (a.seg0 == null) return;
+      const plan = planOf(a.k); if (a.seg0 == null || a.inTail != null || onLine(a)) return;
       for (let j = Math.max(0, a.seg0); j < plan.length; j++) {
         const s = plan[j]; if (s[3][0] < t - 60) continue;
         if (s[1] !== 'from_depot' && !(s[1] === 'empty' && s.length > 5 && s[5] != null) && !(s[3][0] >= 29 * 3600)) continue;
@@ -1074,6 +1148,17 @@
       const z = (o.zones && o.zones[a.pid]) || [];
       const at = z.find(x => a.d >= x[0] - 3 && a.d <= x[1] + 3);
       if (at) return { st: at[3], dir: at[3] === 0 ? 'N' : at[3] === last ? 'S' : null };
+      // (a path of its own with no platforms on it, as the way out of the depot to San Donato: the platform of a main path
+      // through the same point; else a train called back from the depot stood at San Donato with nothing to do, holding its
+      // routes, and the depot jammed behind it: the strike's 15:00, Giovanni 21 Nov 2026)
+      // (also on a path with platforms further on but none here: the run out of the depot goes on as a run of the line, and
+      // San Donato is not among its platforms; a train out of the depot after a reopening stood there for ever, 27 Nov 2026)
+      if (o.zones) for (const P of (G.pairs && G.pairs.length ? G.pairs : [{ N: G.N, S: G.S }])) for (const dir of ['N', 'S']) {
+        const mp = P[dir].pid, x = mapTo(a.pid, a.d, mp); if (x == null) continue;
+        const y = (o.zones[mp] || []).find(q => x >= q[0] - 3 && x <= q[1] + 3);
+        if (y) return { st: y[3], dir: y[3] === 0 ? 'N' : y[3] === last ? 'S' : null };
+        // (San Donato binario 3 has no zone on its path: its stops)
+        const ss = P[dir].stops || []; for (let j = 0; j < ss.length; j++) if (Math.abs(x - ss[j]) < 40) { const st = dir === 'N' ? j : last - j; return { st, dir: st === 0 ? 'N' : st === last ? 'S' : null }; } }
       return null;
     }
     function outOfTail(a) {
@@ -1153,6 +1238,14 @@
       if (a.mode === 'plan' && o.holdAt && o.holdAt(a.k, a.si, a)) { a.v = 0; a.why = 'anello'; return; }
       let leg = a.legs[0];
       while (leg && leg.kind) { a.legs.shift(); if (!marker(a, leg)) return; leg = a.legs[0]; }
+      // out of the depot in the ripresa after a closure: it leaves its place only when a free run from San Donato is near
+      // enough to take (the run to the platform at depot speed, then at most the longest wait at the departure platform,
+      // operations: platform_wait_max_s). It went out at once and stood on binario 3 for 22 minutes waiting for its run,
+      // and the trains in the tails waited behind it (investimento at Porto di Mare, 14 Dec 2026)
+      if (a.reopenOut && S.reopened != null && leg && leg.status === 'from_depot' && a.v === 0 && (a.pid !== leg.pid || Math.abs(a.d - leg.start) < 1)) {
+        const C = freeRuns(0, 'N', S.t - 120, S.t + 7200), need = (leg.end - leg.start) / VYARD + (ops.platform_wait_max_s || 120);
+        if (C.length && C[0].tx - S.t > need) { a.why = 'orario'; return; }
+      }
       if (!leg) {
         if (a.mode === 'plan') { nextPlanLeg(a); return; }
         if (a.mode === 'shuttle' && a.at != null) { a.legs.push(...nextShuttleLegs(a)); return; }
@@ -1203,8 +1296,9 @@
         // the departure signal is set while the doors are still open (the route is ready when the train leaves)
         // (but not before 30 s from its departure time: the route is always for the train that leaves first. Giovanni,
         // Precedenze 4 and 27: at San Donato a train that arrived first and leaves later took the exit over the crossover
-        // and held up the one leaving before it, Milano Cortina 9 Feb 2026 at 17:59)
-        const early = st && st.dep && leg.plan && leg.start != null && Math.abs(st.d - leg.start) < 1 && S.t < st.dep - 30;
+        // and held up the one leaving before it, Milano Cortina 9 Feb 2026 at 17:59; the runs taken after a reopening too, not
+        // only those of the plan: a train on binario 2 held SD-4 for 14 minutes before its departure, 14 Dec 2026)
+        const early = st && st.dep && (leg.plan || leg.timed) && leg.start != null && Math.abs(st.d - leg.start) < 1 && S.t < st.dep - 30;
         if (S.t < a.dwellUntil) { if (S.t >= a.dwellUntil - 10 && leg.stops.length > 1 && !early) authority(a, leg); a.why = fx ? 'guasto' : ex ? 'sosta' : null; return; }
         if (!st || leg.stops.length === 1 && st.d >= leg.end - 0.5) {      // last stop of the run: it ends here
           leg.stops.shift(); a.stopAt = null; a.legs.shift(); if (leg.arrive) { a.at = leg.arrive.at; a.arr = leg.arrive.dir; } return;
@@ -1269,6 +1363,9 @@
         S.t += DT; S.rt.t = S.t; refresh(); atoTick(); if (FX) FX.tick(); if (ZONES.length) zoneTick();
         for (const a of S.agents) {
           const p0 = a.pid, n0 = a.d + half;
+          // (sent home after a reopening while its tabella had it in the depot: out again when the tabella is)
+          if (a.backAt != null && S.t >= a.backAt && !S.cl && a.mode === 'static' && (a.hidden || a.status === 'parked') && !a.strike && !a.broken) {
+            a.backAt = planNow(a.k, S.t, 0) !== 'out' || wake(a) ? null : S.t + 30; }
           stepAgent(a);
           if (a.v > 0.5 && S.rt.wants && S.rt.wants[a.k]) delete S.rt.wants[a.k];     // it moves: it no longer waits
           if (IL) IL.release(S.il, a.k, a.pid, a.d + half, a.hidden || a.status === 'parked', a.pid === p0 ? n0 : null, a.v);
@@ -1343,8 +1440,12 @@
       // called back into the line, during or after a closure: out of its place in the depot to San Donato (legs from the
       // page), or out of its tail, then into the service of the part it is in (as after a reopening)
       if (e.what === 'recall') { if (a.mode !== 'static' || a.hidden || a.broken || a.v > 0.05) return false;
-        if (a.inTail === 'brenta') { if (S.cl) return false; const L0 = brentaOut(a); if (!L0) return false; e = Object.assign({}, e, { legs: L0 }); a.inTail = null; }
-        a.legs = (e.legs || []).map(l => Object.assign({}, l)).concat([{ kind: 'assign' }]); a.mode = 'shuttle'; a.status = 'empty'; a.wait = 0; a.kept = false; a.depotQ = null; a.at = null;
+        // (in a ricovero: out by its itinerary, after the reopening, or during the closure too when its station is open, as
+        // the sheet says; one that changes cab at its station joins the service there)
+        let tailJoin = false;
+        if (a.inTail != null) { const R = RIC[a.inTail]; if (!R || (S.cl && !(R.outClosed && partOf(R.back)))) return false;
+          const L0 = ricOut(a, R); if (!L0) return false; e = Object.assign({}, e, { legs: L0 }); a.inTail = null; tailJoin = L0.some(l => l.kind === 'join'); }
+        a.legs = (e.legs || []).map(l => Object.assign({}, l)).concat(tailJoin ? [] : [{ kind: 'assign' }]); a.mode = 'shuttle'; a.status = 'empty'; a.wait = 0; a.kept = false; a.depotQ = null; a.at = null;
         S.log.push({ t: S.t, k: a.k, recall: true }); return true; }
       if (e.what === 'keep') { if (a.hidden || a.mode !== 'plan' || a.legs.some(l => !l.kind && l.status === 'service')) return false; a.mode = 'static'; a.status = 'parked'; a.v = 0; a.kept = true; return true; }
       if (e.what === 'insert') { a.pid = e.pid; a.d = e.d; a.v = 0; a.mode = 'plan'; a.si = -1; a.legs = []; a.wait = 0; a.hidden = false; a.status = 'parked'; delete S.rt.routes[a.k]; return true; }
@@ -1463,9 +1564,15 @@
     }
     const nodeEnd = ([ei, dir]) => dir > 0 ? netEdges[ei].b : netEdges[ei].a;
     const NDEG = new Map(); netEdges.forEach((e, i) => { for (const nd of [e.a, e.b]) NDEG.set(nd, (NDEG.get(nd) || []).concat([i])); });
-    // a path of the game from its track pieces [[ei, dir, x0, x1]]: signals, speeds, platforms (S.rtp keeps it for the saves)
+    // a path of the game from its track pieces [[ei, dir, x0, x1]]: signals, speeds, platforms (S.rtp keeps it for the saves).
+    // The same pieces from the same point asked again: the path made before (every itinerary followed, every ricovero and
+    // every look for a signal on a way made a new one, and the saves carried them all: they only grew, a week in the page)
+    const RTKEY = new Map(), rtKey = e => e.map(x => x[0] + (x[1] > 0 ? '+' : '-') + Math.round(x[2] * 10)).join(' ');
     function makePath(e, pid) {
-      const np = pid != null ? pid : pathEdges.length;
+      const key = rtKey(e);
+      if (pid == null) { const p0 = RTKEY.get(key); if (p0 != null && pathEdges[p0] && pathEdges[p0].game && rtKey(pathEdges[p0].e) === key) {
+        if (!(S.rtp || []).some(x => x.pid === p0)) (S.rtp = S.rtp || []).push({ pid: p0, e: pathEdges[p0].e }); return p0; } }
+      const np = pid != null ? pid : pathEdges.length; RTKEY.set(key, np);
       // the switches taken in deviata (not their two pieces of running line): the speed of the deviata there
       const div = [];
       for (let i = 0; i + 1 < e.length; i++) { const nd = nodeEnd(e[i]), es = NDEG.get(nd) || []; if (es.length < 3) continue;
@@ -1512,17 +1619,12 @@
     function pcFollow(a, n) {
       const pr = S.rt.pcRoutes && S.rt.pcRoutes[n], it = pr && ITS[pr.id]; if (!it || !it.ways || !it.ways[0]) return false;
       const pe = pathEdges[a.pid], sg = (o.sigall[a.pid] || []).find(x => x[1] === n && x[0] > a.d - 5); if (!pe || !sg) return false;
-      const W = it.ways[0], i = pe.e.findIndex(([, , x0, x1]) => sg[0] >= x0 - 0.01 && sg[0] <= x1 + 0.01); if (i < 0) return false;
-      // (a signal at the very end of a piece: the itinerary may start on that piece or on the next one)
-      const j = pe.e[i][0] === W[0] ? i : i + 1 < pe.e.length && pe.e[i + 1][0] === W[0] ? i + 1 : -1;
-      const e = pe.e.slice(0, (j >= 0 ? j : i) + 1).map(x => x.slice());
-      for (let q = j >= 0 ? 1 : 0; q < W.length; q++) { const last_ = e[e.length - 1], X = nodeEnd(last_), E = netEdges[W[q]]; if (!E) return false;
-        if (E.a !== X && E.b !== X) return false; const dir = E.a === X ? 1 : -1, x0 = last_[3]; e.push([W[q], dir, x0, x0 + (E.len || 1)]); }
+      const e = spliceWay(a.pid, sg[0], it.ways[0]); if (!e) return false;
       const np = makePath(e);
       // the end: the red of the end signal of the itinerary (else the end of its track: a tail)
       const sm = it.end != null ? (o.sigall[np] || []).find(x => x[1] === it.end && x[0] > sg[0] + 5) : null;
       const end = sm ? sm[0] - half - 3 : e[e.length - 1][3] - half - 5;
-      if (end < a.d + 1) { pathEdges[np] = null; S.rtp = S.rtp.filter(x => x.pid !== np); return false; }
+      if (end < a.d + 1) return false;        // (the path stays: another train may be on the same one)
       const contra = /contromano/.test(it.sense || '') && !/rientra/.test(it.sense || '');
       const svc = a.status === 'service' && !(a.legs[0] && a.legs[0].status !== 'service');
       const stops = svc ? stopsOn(np, a.d + half + 5, end + 6).filter(z => !(S.stn[z.st] && S.stn[z.st].closed)) : [];
@@ -1534,16 +1636,22 @@
       S.log.push({ t: S.t, k: a.k, pcf: it.id });
       return true;
     }
-    // ---------- the tail of Brenta during a closure (Giovanni 20 Nov 2026) ----------
-    // A train inside the closed stretch going towards San Donato, north of Lodi T.I.B.B.: to Lodi, everybody off, then by
-    // BRE-2 (#A277 → the tail) into the tail of Brenta, where it stays switched off. After the reopening the DCT calls it
-    // back (regolatore): by BRE-1 to the platform of Brenta, binario 1, and on towards San Donato in service.
-    const BRE_IN = 'BRE-2', BRE_OUT = 'BRE-1';
+    // ---------- the ricoveri of a closure (the Excel's sheet Ricoveri; Giovanni 20 and 21 Nov 2026) ----------
+    // A train inside the closed stretch, going the ricovero's way with its station ahead: to that station, everybody off,
+    // then by the itinerary of the way in into the tail or the rimessa track, where it stays switched off. Called back by
+    // the regolatore when its way out is open: by the itinerary of the way out, and into service again.
+    // - the tail of Brenta (BRE): off at Lodi T.I.B.B., in by BRE-2 up to the end signal; out after the reopening by BRE-1
+    //   to the platform of Brenta, binario 1, and on towards San Donato with the first run
+    // - Bin rimessa Centrale 2 (CEN2), the tunnel towards the M2 off binario 2: off at Repubblica, in by REP-3, the whole
+    //   train past #A138 (its change of cab there, beyond the signal that then clears its way out); out only towards
+    //   Repubblica, by REP-10 on the illegal to binario 2: the passengers get on, change of cab, in service to Comasina
+    // Nothing of a ricovero is written here: the itineraries, the stations and the texts are the sheet's rows.
     // the track pieces of an itinerary's way after the end of path pid at its signal sgD: the path's pieces up to there,
     // then the way's; null when the way does not go on from there
     function spliceWay(pid, sgD, W) {
       const pe = pathEdges[pid]; if (!pe) return null;
       const i = pe.e.findIndex(([, , x0, x1]) => sgD >= x0 - 0.01 && sgD <= x1 + 0.01); if (i < 0) return null;
+      // (a signal at the very end of a piece: the itinerary may start on that piece or on the next one)
       const j = pe.e[i][0] === W[0] ? i : i + 1 < pe.e.length && pe.e[i + 1][0] === W[0] ? i + 1 : -1;
       const e = pe.e.slice(0, (j >= 0 ? j : i) + 1).map(x => x.slice());
       for (let q = j >= 0 ? 1 : 0; q < W.length; q++) { const L_ = e[e.length - 1], X = nodeEnd(L_), E = netEdges[W[q]]; if (!E || (E.a !== X && E.b !== X)) return null;
@@ -1558,32 +1666,51 @@
         e.push([W[q], E.a === X ? 1 : -1, L_[3], L_[3] + (E.len || 1)]); }
       return e;
     }
-    function brentaPlan(a) {
-      const I = a.inside, it = ITS[BRE_IN], X = G.names.findIndex(n => /^LODI/.test(n)); if (!I || I.dir !== 'S' || !it || X < 0) return null;
-      const q = I.stops.findIndex(z => z.st === X); if (q < I.q) return null;
+    const normSt = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), stIdx = name => { const n = normSt(name); return n ? G.names.findIndex(x => normSt(x).startsWith(n)) : -1; };
+    const RIC = {};
+    for (const r of o.ricoveri || []) {
+      if (!r.id || !ITS[r.entra] || !ITS[r.esce]) continue;
+      RIC[r.id] = { id: r.id, IN: r.entra, OUT: r.esce, dir: stIdx(r.verso) === last ? 'N' : 'S', X: stIdx(r.scende_a), back: stIdx(r.rientra_a), label: r.ordine || r.nome || r.id,
+        beyond: /oltre/i.test(r.si_ferma || ''),                  // (the whole train beyond the signal of the way out; else up to the end signal of the way in)
+        outClosed: /stazione/i.test(r.esce_quando || ''),         // (out also during the closure, when its station is open; else after the reopening only)
+        join: /cambio banco/i.test(r.rientro || '') };            // (at its station it changes cab and takes the service; else the first run from where it comes out)
+    }
+    // where the start signal of the way out is on a path going in (from the way out, where it faces the train)
+    function ricOutSig(R, np) {
+      const it = ITS[R.OUT], eo = wayAlone(it.ways[0]); if (!eo) return null;
+      const po = makePath(eo), s = (o.sigall[po] || []).find(x => x[1] === it.start); return s ? mapTo(po, s[0], np) : null;
+    }
+    // (one train in a ricovero: not a second one while a train stands there or is on its way in; two were sent to Brenta in
+    // a total closure, the second stood on the line behind the first and at the reopening the line jammed behind it)
+    const ricTaken = (R, a) => S.agents.some(b => b !== a && !b.hidden && (b.inTail === R.id || b.legs.some(l => (l.kind === 'ricIn' || l.kind === 'ricPark') && l.ric === R.id)));
+    function ricPlan(a, R) {
+      const I = a.inside, it = ITS[R.IN]; if (!I || I.dir !== R.dir || R.X < 0 || ricTaken(R, a)) return null;
+      const q = I.stops.findIndex(z => z.st === R.X); if (q < 0 || q < I.q) return null;
       const d0 = I.pid === a.pid ? a.d : mapTo(a.pid, a.d, I.pid); if (d0 == null) return null;
       const sg = (o.sigall[I.pid] || []).find(x => x[1] === it.start && x[0] > I.stops[q].d); if (!sg) return null;
-      const e = spliceWay(I.pid, sg[0], it.ways[0]); if (!e) return null;
+      if (!spliceWay(I.pid, sg[0], it.ways[0])) return null;
       const legs = [];
       if (q > I.q || Math.abs(I.stops[q].d - d0) > 5) legs.push({ pid: I.pid, status: 'empty', stops: [], end: I.stops[q].d, start: d0, rev: a.pid !== I.pid });
-      legs.push({ kind: 'unload' }, { kind: 'brentaIn', sgD: sg[0], n: it.start });
-      return { legs, after: () => { a.brenta = { ph: 'in' }; } };
+      legs.push({ kind: 'unload' }, { kind: 'ricIn', ric: R.id, sgD: sg[0], n: it.start });
+      return { legs, after: () => {} };
     }
-    function brentaIn(a, m) {
-      const it = ITS[BRE_IN], e = spliceWay(a.pid, m.sgD, it.ways[0]); if (!e) { a.legs.unshift({ kind: 'stopped' }); return false; }
-      const np = makePath(e), sm = it.end != null ? (o.sigall[np] || []).find(x => x[1] === it.end && x[0] > m.sgD + 5) : null;
-      const end = sm ? sm[0] - half - 3 : e[e.length - 1][3] - half - 5;
-      a.pid = np; a.status = 'empty'; RT.authorize(S.rt, 'id:' + BRE_IN); if (RT.isPcSignal(m.n)) RT.authorize(S.rt, 'n:' + m.n);      // (the DCT's order)
-      a.legs = [{ pid: np, status: 'empty', stops: [], start: a.d, end, pcf: { n: m.n, id: BRE_IN } }, { kind: 'brentaPark' }];
+    function ricIn(a, m) {
+      const R = RIC[m.ric], it = R && ITS[R.IN], e = it && spliceWay(a.pid, m.sgD, it.ways[0]); if (!e) { a.legs.unshift({ kind: 'stopped' }); return false; }
+      const np = makePath(e), L_ = e[e.length - 1][3]; let end = L_ - half - 5;
+      if (R.beyond) { const so = ricOutSig(R, np); if (so != null) end = Math.min(end, so + half + 5); }      // (the rear 5 m past it; never past the end of the track)
+      else { const sm = it.end != null ? (o.sigall[np] || []).find(x => x[1] === it.end && x[0] > m.sgD + 5) : null; if (sm) end = sm[0] - half - 3; }
+      a.pid = np; a.status = 'empty'; RT.authorize(S.rt, 'id:' + R.IN); if (RT.isPcSignal(m.n)) RT.authorize(S.rt, 'n:' + m.n);      // (the DCT's order)
+      a.legs = [{ pid: np, status: 'empty', stops: [], start: a.d, end, pcf: { n: m.n, id: R.IN } }, { kind: 'ricPark', ric: R.id }];
       return true;
     }
-    function brentaOut(a) {
-      const it = ITS[BRE_OUT]; if (!it) return null;
-      const e = wayAlone(it.ways[0]); if (!e) return null;
+    function ricOut(a, R) {
+      const it = ITS[R.OUT], e = wayAlone(it.ways[0]); if (!e) return null;
       const np = makePath(e), d0 = mapTo(a.pid, a.d, np); if (d0 == null) return null;
       const sm = (o.sigall[np] || []).find(x => x[1] === it.end && x[0] > d0); if (!sm) return null;
-      RT.authorize(S.rt, 'id:' + BRE_OUT); if (RT.isPcSignal(it.start)) RT.authorize(S.rt, 'n:' + it.start);
-      return [{ pid: np, status: 'empty', stops: [], start: d0, end: sm[0] - half - 3, rev: true, pcf: { n: it.start, id: BRE_OUT } }];
+      RT.authorize(S.rt, 'id:' + R.OUT); if (RT.isPcSignal(it.start)) RT.authorize(S.rt, 'n:' + it.start);
+      const legs = [{ pid: np, status: 'empty', stops: [], start: d0, end: sm[0] - half - 3, rev: true, pcf: { n: it.start, id: R.OUT } }];
+      if (R.join && R.back >= 0) legs.push({ kind: 'join', st: R.back, dir: R.dir });
+      return legs;
     }
     // past the end signal of an itinerary there is only plain line (no switch: no itinerary starts there, as #A322 at
     // Centrale FS on binario 2 the wrong way): the train goes on along its track, its signals open for it (the illegal
@@ -1665,6 +1792,7 @@
       const out0 = instrOptions0(a, k);
       return ill.some(x => x.key === 'ill:dep') ? out0.filter(x => x.key !== 'dep').concat(ill) : out0.concat(ill);
     }
+    const tailsLeft = a => (G.pairs && G.pairs.length ? G.pairs : [{ N: G.N, S: G.S }]).filter(p => tailFree(a, p.N)).length - S.agents.filter(b => b !== a && !b.hidden && b.legs.some(l => l.kind === 'tailpark')).length;
     function instrOptions0(a, k) {
       const I = a.inside, dir = I.dir, out = [], rev = REVP[dir];
       for (let i = I.q + 1; i < I.stops.length; i++) { const Y = I.stops[i], P = partOf(Y.st);
@@ -1675,8 +1803,9 @@
       if (dir === 'S' && I.end != null) out.push({ key: 'dep', label: 'Avanti fino a San Donato e in deposito' });
       // (Giovanni 20 Nov 2026: "può ordinare ad un treno di andare nel tronchetto di Brenta fino a riapertura ... deve far
       // scendere tutti a Lodi TIBB"; at the reopening it waits for the order to go on towards San Donato)
-      if (dir === 'S' && brentaPlan(a)) out.push({ key: 'BRE', label: 'Scende tutti a Lodi T.I.B.B. e va nel tronchetto di Brenta fino alla riapertura' });
-      if (dir === 'N' && I.stops[I.stops.length - 1].st === last && !out.some(x => !x.back && x.open)) out.push({ key: 'tail', label: 'Avanti fino a Comasina e in tronchetto' });
+      // (only with a tail free for it: not the ones taken, nor the ones other trains have been sent to)
+      if (dir === 'N' && I.stops[I.stops.length - 1].st === last && !out.some(x => !x.back && x.open) && tailsLeft(a) > 0) out.push({ key: 'tail', label: 'Avanti fino a Comasina e in tronchetto' });
+      for (const R of Object.values(RIC)) if (dir === R.dir && ricPlan(a, R)) out.push({ key: R.id, label: R.label });
       // the trains in the way now (the train would wait behind them, or face them)
       for (const x of out) { const p = instrPlan(a, x.key), l = p && p.legs[0]; x.blocked = l ? trainsOn(l.pid, l.start, l.end, k) : []; }
       return out;
@@ -1704,9 +1833,9 @@
       }
       if (key === 'dep') { const d0 = onto(I.pid); if (d0 == null) return null;
         return { legs: [{ pid: I.pid, status: 'empty', stops: [], end: I.end, start: d0, rev: a.pid !== I.pid }, { kind: 'depot' }], after: () => {} }; }
-      if (key === 'BRE') return brentaPlan(a);
+      if (RIC[key]) return ricPlan(a, RIC[key]);
       if (key === 'tail') { const d0 = onto(I.pid), Y = I.stops[I.stops.length - 1]; if (d0 == null) return null;
-        return { legs: [{ pid: I.pid, status: 'empty', stops: [], end: Y.d, start: d0, rev: a.pid !== I.pid }, { kind: 'tailpark' }], after: () => {} }; }
+        return { legs: [{ pid: I.pid, status: 'empty', stops: [], end: Y.d, start: d0, rev: a.pid !== I.pid }, { kind: 'tailpark' }], after: () => { I.q = I.stops.length - 1; } }; }
       return null;
     }
     // the trains standing (or running) on a stretch of a path now: the PC sees them on the panel before sending a train
