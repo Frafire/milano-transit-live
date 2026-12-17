@@ -6300,6 +6300,23 @@
    "legal": true,
    "vela": "tonda",
    "mount": "corto"
+  },
+  {
+   "id": "M2-mxrst66fzy",
+   "line": "M2",
+   "w": 119,
+   "lat": 45.429319,
+   "lon": 9.164757,
+   "on_track": [
+    45.429303,
+    9.164771
+   ],
+   "offset_m": 2.1,
+   "side": "right",
+   "heading": 60,
+   "dir": -1,
+   "type": "marm",
+   "name": ""
   }
  ],
  "marks": [],
