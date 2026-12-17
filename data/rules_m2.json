@@ -6124,6 +6124,182 @@
    "legal": true,
    "vela": "tonda",
    "mount": "corto"
+  },
+  {
+   "id": "M2-mxn67cuo8e",
+   "line": "M2",
+   "w": 192,
+   "lat": 45.484387,
+   "lon": 9.201881,
+   "on_track": [
+    45.484355,
+    9.201888
+   ],
+   "offset_m": 3.5,
+   "side": "right",
+   "heading": 261,
+   "dir": 1,
+   "type": "main",
+   "name": "",
+   "env": "galleria",
+   "p": "luminosa",
+   "legal": true,
+   "vela": "tonda"
+  },
+  {
+   "id": "M2-mxrscc172o",
+   "line": "M2",
+   "w": 388,
+   "lat": 45.427465,
+   "lon": 9.162933,
+   "on_track": [
+    45.427457,
+    9.162954
+   ],
+   "offset_m": 1.9,
+   "side": "right",
+   "heading": 28,
+   "dir": -1,
+   "type": "marm",
+   "name": ""
+  },
+  {
+   "id": "M2-mxrsd2nk5c",
+   "line": "M2",
+   "w": 119,
+   "lat": 45.428734,
+   "lon": 9.163756,
+   "on_track": [
+    45.428723,
+    9.163774
+   ],
+   "offset_m": 1.8,
+   "side": "right",
+   "heading": 221,
+   "dir": 1,
+   "type": "marm",
+   "name": ""
+  },
+  {
+   "id": "M2-mxrsdljaky",
+   "line": "M2",
+   "w": 390,
+   "lat": 45.428817,
+   "lon": 9.163668,
+   "on_track": [
+    45.428808,
+    9.163687
+   ],
+   "offset_m": 1.8,
+   "side": "left",
+   "heading": 212,
+   "dir": -1,
+   "type": "marm",
+   "name": ""
+  },
+  {
+   "id": "M2-mxrsezjso5",
+   "line": "M2",
+   "w": 390,
+   "lat": 45.428811,
+   "lon": 9.163732,
+   "on_track": [
+    45.428825,
+    9.163701
+   ],
+   "offset_m": 2.8,
+   "side": "right",
+   "heading": 212,
+   "dir": -1,
+   "type": "main",
+   "name": "",
+   "env": "superficie",
+   "vele": 1,
+   "p": "nessuna",
+   "legal": false,
+   "vela": "quadra",
+   "mount": "corto"
+  },
+  {
+   "id": "M2-mxrsgcwdwt",
+   "line": "M2",
+   "w": 390,
+   "lat": 45.428022,
+   "lon": 9.163054,
+   "on_track": [
+    45.428014,
+    9.163077
+   ],
+   "offset_m": 2.1,
+   "side": "left",
+   "heading": 208,
+   "dir": -1,
+   "type": "marm",
+   "name": ""
+  },
+  {
+   "id": "M2-mxrshfgt6k",
+   "line": "M2",
+   "w": 390,
+   "lat": 45.427725,
+   "lon": 9.162831,
+   "on_track": [
+    45.427716,
+    9.162856
+   ],
+   "offset_m": 2.2,
+   "side": "left",
+   "heading": 28,
+   "dir": 1,
+   "type": "marm",
+   "name": ""
+  },
+  {
+   "id": "M2-mxrsiasc1t",
+   "line": "M2",
+   "w": 118,
+   "lat": 45.427667,
+   "lon": 9.162914,
+   "on_track": [
+    45.427672,
+    9.162898
+   ],
+   "offset_m": 1.4,
+   "side": "left",
+   "heading": 25,
+   "dir": -1,
+   "type": "main",
+   "name": "",
+   "env": "superficie",
+   "vele": 1,
+   "p": "nessuna",
+   "legal": true,
+   "vela": "tonda",
+   "mount": "corto",
+   "marmotta": true
+  },
+  {
+   "id": "M2-mxrsnuzd9u",
+   "line": "M2",
+   "w": 84,
+   "lat": 45.414505,
+   "lon": 9.152936,
+   "on_track": [
+    45.414496,
+    9.152967
+   ],
+   "offset_m": 2.6,
+   "side": "right",
+   "heading": 203,
+   "dir": 1,
+   "type": "main",
+   "name": "",
+   "env": "superficie",
+   "vele": 1,
+   "p": "fissa",
+   "legal": true,
+   "vela": "tonda",
+   "mount": "corto"
   }
  ],
  "marks": [],
