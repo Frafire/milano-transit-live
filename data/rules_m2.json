@@ -165,16 +165,16 @@
   {
    "id": "M2-s031",
    "line": "M2",
-   "w": 118,
-   "lat": 45.426394,
-   "lon": 9.162088,
+   "w": 371,
+   "lat": 45.426349,
+   "lon": 9.16204,
    "on_track": [
-    45.426389,
-    9.162099
+    45.42634,
+    9.162064
    ],
-   "offset_m": 1,
+   "offset_m": 2.1,
    "side": "right",
-   "heading": 206,
+   "heading": 207,
    "dir": 1,
    "type": "main",
    "name": "B24a",
@@ -183,7 +183,8 @@
    "p": "nessuna",
    "legal": true,
    "vela": "tonda",
-   "name_from": "nome provvisorio (B = da cambiare), Giovanni 5/11/2026"
+   "name_from": "nome provvisorio (B = da cambiare), Giovanni 5/11/2026",
+   "mount": "corto"
   },
   {
    "id": "M2-s032",
