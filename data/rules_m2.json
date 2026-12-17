@@ -6317,6 +6317,28 @@
    "dir": -1,
    "type": "marm",
    "name": ""
+  },
+  {
+   "id": "M2-mxrt1x3tew",
+   "line": "M2",
+   "w": 118,
+   "lat": 45.429572,
+   "lon": 9.164894,
+   "on_track": [
+    45.429596,
+    9.164854
+   ],
+   "offset_m": 4.1,
+   "side": "left",
+   "heading": 41,
+   "dir": -1,
+   "type": "main",
+   "name": "",
+   "env": "superficie",
+   "vele": 2,
+   "p": "nessuna",
+   "legal": true,
+   "vela": "tonda"
   }
  ],
  "marks": [],
